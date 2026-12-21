@@ -2,10 +2,10 @@ import re
 D = "drivers/misc/mediatek/base/power/cpufreq_v1/src/mach/mt6765/"
 
 # ---- atur di sini ----
-L_TOP = 3001   # MHz puncak cluster L (stock bin SB = 2501)
-L_VOLT = 101   # unit voltase pv: 96 = 1.119V, 101 = 1.150V, 109 = 1.200V (tiap +1 = +6.25mV)
+L_TOP = 2501   # MHz puncak cluster L (stock bin SB = 2501)
+L_VOLT = 109   # unit voltase pv: 96 = 1.119V, 101 = 1.150V, 109 = 1.200V (tiap +1 = +6.25mV)
 # ----------------------
-assert 2101 < L_TOP <= 3001 and 96 <= L_VOLT <= 109, "nilai di luar batas aman"
+assert 2101 < L_TOP <= 2501 and 96 <= L_VOLT <= 109, "nilai di luar batas aman"
 
 SEG = {"c65Tbl": "C65", "c62Tbl": "C62", "c62lyTbl": "C62LY", "c62dTbl": "C62D", "c62dlyTbl": "C62DLY"}
 STOCK_TOP = {"C65": 2401, "C62": 2101, "C62LY": 2101, "C62D": 1801, "C62DLY": 1801}
