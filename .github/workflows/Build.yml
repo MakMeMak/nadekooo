@@ -5,7 +5,7 @@
 #   nadekosu_oc        : NadekoSU + overclock (L cluster 2501MHz)
 #   nadekosu_susfs     : NadekoSU + SUSFS
 #   nadekosu_susfs_oc  : NadekoSU + SUSFS + overclock
-#   compiler           : geopelia (default) / crdroid / neutron / proton / zyc / greenforce, applies to all variants
+#   compiler           : neutron (default) / geopelia / crdroid / proton / zyc / greenforce, applies to all variants
 
 name: Build Nadeko Kernel
 
@@ -40,12 +40,12 @@ on:
       compiler:
         description: "Compiler"
         required: true
-        default: "geopelia"
+        default: "neutron"
         type: choice
         options:
+          - neutron
           - geopelia
           - crdroid
-          - neutron
           - proton
           - zyc
           - greenforce
@@ -378,7 +378,7 @@ jobs:
       # drivers (e.g. -Wconstant-conversion in gen4m/rlm_domain.c) and those drivers
       # build with -Werror. Keep the warnings but don't let them fail the build.
       - name: Relax -Werror in vendor drivers (new clang)
-        if: env.COMPILER == 'geopelia' || env.COMPILER == 'zyc' || env.COMPILER == 'greenforce'
+        if: env.COMPILER == 'neutron' || env.COMPILER == 'geopelia' || env.COMPILER == 'zyc' || env.COMPILER == 'greenforce'
         run: |
           grep -rlE '^[^#]*ccflags.*(^|[[:space:]])-Werror([[:space:]]|$)' \
             drivers --include=Makefile --include='*.mk' --include=Kbuild 2>/dev/null | while read -r f; do
@@ -395,7 +395,7 @@ jobs:
           # newer LLVM-style toolchains: lld + llvm binutils + integrated assembler
           LLVM_ARGS=""
           case "$COMPILER" in
-            geopelia|zyc|greenforce)
+            neutron|geopelia|zyc|greenforce)
               LLVM_ARGS="CROSS_COMPILE_COMPAT=${TC_CROSS32} LD=ld.lld NM=llvm-nm AR=llvm-ar \
                 STRIP=llvm-strip OBJCOPY=llvm-objcopy OBJDUMP=llvm-objdump READELF=llvm-readelf \
                 LLVM_IAS=1 HOSTCC=clang HOSTCXX=clang++ HOSTLD=ld.lld HOSTAR=llvm-ar" ;;
