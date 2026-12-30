@@ -3262,6 +3262,11 @@ static int __init mmc_blk_init(void)
 {
 	int res;
 
+	if (perdev_minors <= 0) {
+		pr_err("mmcblk: invalid minors per device: %d\n", perdev_minors);
+		return -EINVAL;
+	}
+
 	mmc_boot_type = 0;
 
 	res  = bus_register(&mmc_rpmb_bus_type);
