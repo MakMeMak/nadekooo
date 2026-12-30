@@ -443,13 +443,6 @@ jobs:
           Z_MD5=$(md5sum "../${ARTIFACT_NAME}.zip" | cut -d ' ' -f1)
           echo "Z_MD5=$Z_MD5" >> "$GITHUB_ENV"
 
-      - name: Upload AnyKernel package
-        uses: actions/upload-artifact@v7
-        with:
-          name: ${{ env.ARTIFACT_NAME }}
-          path: ${{ env.ARTIFACT_NAME }}.zip
-          retention-days: 30
-
       - name: Upload build log
         if: always()
         uses: actions/upload-artifact@v7
