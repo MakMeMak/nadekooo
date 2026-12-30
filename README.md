@@ -91,10 +91,6 @@ Builds run on GitHub Actions:
 3. The finished zip is delivered to Telegram; the run keeps the build log.
 4. Optional input `thread_id` selects the Telegram topic for build messages.
 
-Telegram notifications: set the `TELEGRAM_BOT_TOKEN` and
-`TELEGRAM_GROUP_CHAT_ID` secrets and every build posts its result — the
-AnyKernel zip on success; on failure the build log plus the error lines.
-
 ## Notes
 
 - `Documentation/filesystems/angelica-stability.md` documents the IncFS and
