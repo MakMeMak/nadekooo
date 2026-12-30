@@ -1,89 +1,164 @@
-# MTK Kernel Build (Vanilla, no KSU) - toolchain: shattered-Clang-15.0.7 + LLD + LLVM tools
-
 name: Build Nadeko Kernel Vanilla
 
 on:
   workflow_dispatch:
+    inputs:
+      thread_id:
+        description: "Telegram topic id (message_thread_id), leave empty for normal chats"
+        required: false
+        default: ""
+        type: string
 
 env:
   TZ: "Asia/Jakarta"
-  KERNEL_DEFCONFIG: "blossom_noksu_defconfig"
   KERNEL_ARCH: "arm64"
   KBUILD_BUILD_USER: "Telegram"
   KBUILD_BUILD_HOST: "dre698"
   BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
   GROUP_CHAT_ID: ${{ secrets.TELEGRAM_GROUP_CHAT_ID }}
+  THREAD_ID: ${{ inputs.thread_id }}
+  COMPILER: "neutron"
 
 jobs:
   build_and_package:
-    name: Build Kernel & Package AnyKernel3
+    name: Build Vanilla Kernel & Package AnyKernel3
     runs-on: ubuntu-22.04
+    timeout-minutes: 120
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
+
+      - name: Resolve build config
+        run: |
+          {
+            echo "KERNEL_DEFCONFIG=blossom_noksu_defconfig"
+            echo "VARIANT_TAGS=-Vanilla"
+            echo "KERNEL_STRING=Vanilla Version"
+          } >> "$GITHUB_ENV"
+
+          bash .github/scripts/tg.sh "$(printf '🔄 <b>Nadeko Kernel</b> — build started\n\n📦 <b>Variant:</b> Vanilla\n🔧 <b>Compiler:</b> neutron\n\n⏳ <i>Preparing toolchain &amp; vanilla config…</i>')"
 
       - name: Install dependencies
         run: |
           export DEBIAN_FRONTEND=noninteractive
           sudo apt-get update
           sudo apt-get install -y bc bison flex build-essential libssl-dev libelf-dev cpio kmod git zip curl ca-certificates jq \
-            wget libffi-dev zlib1g-dev libreadline-dev libsqlite3-dev libbz2-dev libncurses5-dev libgdbm-dev liblzma-dev tk-dev \
-            gcc-aarch64-linux-gnu gcc-arm-linux-gnueabi
+            wget libffi-dev zlib1g-dev libreadline-dev libsqlite3-dev libbz2-dev libncurses5-dev libgdbm-dev liblzma-dev tk-dev
 
       - name: Configure git
         run: |
           git config --global http.sslVerify false
           git config --global url."https://".insteadOf git://
 
-      - name: Download shattered-Clang-15
+      - name: Cache Neutron Clang
+        id: ntcache
+        uses: actions/cache@v6
+        with:
+          path: /tmp/clang
+          key: neutron-clang-06092026
+
+      - name: Setup Neutron Clang
+        if: steps.ntcache.outputs.cache-hit != 'true'
         run: |
-          mkdir -p /tmp/shattered
-          curl -Lo /tmp/shattered.tar.gz \
-            "https://github.com/erabye/shattered-clang/releases/download/shattered-Clang-15.0.7/shattered-Clang-15.0.7.tar.gz"
-          tar -zxf /tmp/shattered.tar.gz -C /tmp/shattered
+          sudo apt-get install -y zstd file
+          mkdir -p /tmp/clang && cd /tmp/clang
+          ANTMAN="https://raw.githubusercontent.com/Neutron-Toolchains/antman/main/antman"
+          bash <(curl -fsS "$ANTMAN") -S=06092026
+          if ! ./bin/clang --version >/dev/null 2>&1; then
+            echo "Host glibc too old for this build, patching toolchain..."
+            bash <(curl -fsS "$ANTMAN") --patch=glibc
+          fi
+
+      - name: Configure Neutron Clang
+        run: |
+          /tmp/clang/bin/clang --version | head -1
+          {
+            echo "CLANG_DIR=/tmp/clang"
+            echo "TC_CROSS=aarch64-linux-gnu-"
+            echo "TC_CROSS32=arm-linux-gnueabi-"
+          } >> "$GITHUB_ENV"
+          echo "/tmp/clang/bin" >> "$GITHUB_PATH"
 
       - name: Verify toolchains
         run: |
-          export PATH="/tmp/shattered/bin:/usr/bin:${PATH}"
-          for tool in clang ld.lld llvm-nm llvm-ar llvm-objcopy llvm-objdump llvm-readelf llvm-strip; do
-            if ! command -v "$tool" >/dev/null; then
-              echo "✗ $tool not found in /tmp/shattered/bin"
-              ls -lah /tmp/shattered/bin
-              exit 1
-            fi
-          done
           clang --version
-          ld.lld --version
-          aarch64-linux-gnu-gcc --version
-          arm-linux-gnueabi-gcc --version
+          if ! command -v "${TC_CROSS}elfedit" >/dev/null || ! command -v "${TC_CROSS32}elfedit" >/dev/null; then
+            echo "Clang has no bundled binutils, installing from apt..."
+            sudo apt-get install -y binutils-aarch64-linux-gnu binutils-arm-linux-gnueabi
+          fi
+          "${TC_CROSS}ld" --version | head -1
+          "${TC_CROSS32}ld" --version | head -1
+
+      - name: Strip "git" from compiler version string
+        run: |
+          python3 - << 'PYEOF'
+          p = "scripts/mkcompile_h"
+          s = open(p).read()
+          old = "sed 's/[[:space:]]*$//;s/ ([^()]*)//g')\n  LD_VERSION="
+          new = "sed 's/[[:space:]]*$//;s/ ([^()]*)//g;s/\\([0-9]\\)git/\\1/g')\n  LD_VERSION="
+          if old in s:
+              open(p, "w").write(s.replace(old, new, 1))
+              print("patched mkcompile_h")
+          else:
+              print("mkcompile_h pattern not found, skipping")
+          PYEOF
+          grep -n "CC_VERSION=" scripts/mkcompile_h
+
+      - name: Set CONFIG_LOCALVERSION
+        run: |
+          DEFCONFIG="arch/${KERNEL_ARCH}/configs/${KERNEL_DEFCONFIG}"
+          sed -i '/^CONFIG_LOCALVERSION=/d;/^CONFIG_LOCALVERSION_AUTO=/d;/^# CONFIG_LOCALVERSION_AUTO/d' "$DEFCONFIG"
+          echo "CONFIG_LOCALVERSION=\"-Nadeko-65Hz${VARIANT_TAGS}\"" >> "$DEFCONFIG"
+          echo "# CONFIG_LOCALVERSION_AUTO is not set" >> "$DEFCONFIG"
+          grep LOCALVERSION "$DEFCONFIG"
+
+      - name: Relax -Werror in vendor drivers (new clang)
+        run: |
+          grep -rlE '^[^#]*ccflags.*(^|[[:space:]])-Werror([[:space:]]|$)' \
+            drivers --include=Makefile --include='*.mk' --include=Kbuild 2>/dev/null | while read -r f; do
+            echo "relaxing -Werror in $f"
+            sed -i -E '/^[^#]*ccflags/ s/(^|[[:space:]])-Werror([[:space:]]|$)/\1-Wno-error\2/g' "$f"
+          done
+
+      - name: "Report: compiling"
+        run: |
+          bash .github/scripts/tg.sh "$(printf '🔨 <b>Nadeko Kernel</b> — compiling\n\n📦 <b>Variant:</b> Vanilla\n🔧 <b>Compiler:</b> neutron\n\n⏳ <i>Building the kernel — this takes around 8 minutes…</i>')"
 
       - name: Build kernel
         run: |
-          set -o pipefail
+          set -eo pipefail
           START_TIME=$(date +%s)
-          export PATH="/tmp/shattered/bin:/usr/bin:${PATH}"
 
-          MAKE_ARGS="O=out ARCH=${KERNEL_ARCH} SUBARCH=${KERNEL_ARCH} \
-            CC=clang LD=ld.lld NM=llvm-nm AR=llvm-ar STRIP=llvm-strip \
-            OBJCOPY=llvm-objcopy OBJDUMP=llvm-objdump READELF=llvm-readelf \
-            LLVM_IAS=1 HOSTCC=clang HOSTCXX=clang++ HOSTLD=ld.lld HOSTAR=llvm-ar \
-            CROSS_COMPILE=aarch64-linux-gnu- \
-            CROSS_COMPILE_ARM32=arm-linux-gnueabi- \
-            CROSS_COMPILE_COMPAT=arm-linux-gnueabi-"
+          LLVM_ARGS="CROSS_COMPILE_COMPAT=${TC_CROSS32} LD=ld.lld NM=llvm-nm AR=llvm-ar \
+            STRIP=llvm-strip OBJCOPY=llvm-objcopy OBJDUMP=llvm-objdump READELF=llvm-readelf \
+            LLVM_IAS=1 HOSTCC=clang HOSTCXX=clang++ HOSTLD=ld.lld HOSTAR=llvm-ar"
+          MAKE_ARGS="O=out ARCH=${KERNEL_ARCH} CC=clang \
+            CLANG_TRIPLE=aarch64-linux-gnu- \
+            CROSS_COMPILE=${TC_CROSS} \
+            CROSS_COMPILE_ARM32=${TC_CROSS32} \
+            ${LLVM_ARGS}"
+          make ${MAKE_ARGS} "${KERNEL_DEFCONFIG}"
 
-          make ${MAKE_ARGS} ${KERNEL_DEFCONFIG}
-          make ${MAKE_ARGS} olddefconfig
+          echo "Building kernel (compiler=${COMPILER} vanilla)..."
+          make -j"$(nproc)" ${MAKE_ARGS} 2>&1 | tee build.log
 
-          echo "Building kernel..."
-          make -j$(nproc) ${MAKE_ARGS} 2>&1 | tee build.log
+          echo "B_TIME=$(($(date +%s) - START_TIME))" >> "$GITHUB_ENV"
 
-          echo "B_TIME=$(($(date +%s) - START_TIME))" >> $GITHUB_ENV
+      - name: "Report: packaging"
+        run: |
+          bash .github/scripts/tg.sh "$(printf '📦 <b>Nadeko Kernel</b> — kernel built\n\n📦 <b>Variant:</b> Vanilla\n🔧 <b>Compiler:</b> neutron\n\n⏳ <i>Packaging AnyKernel3 zip…</i>')"
+
+      - name: Get kernel version
+        run: |
+          KERNEL_VER=$(cat out/include/config/kernel.release 2>/dev/null || make -s kernelversion)
+          echo "KERNEL_VER=$KERNEL_VER" >> "$GITHUB_ENV"
+          echo "Kernel version: $KERNEL_VER"
 
       - name: Set artifact name
         run: |
-          ARTIFACT_NAME="Nadeko-$(date +%y%m%d)-$(date +%H%M)-${GITHUB_SHA:0:9}"
-          echo "ARTIFACT_NAME=$ARTIFACT_NAME" >> $GITHUB_ENV
+          ARTIFACT_NAME="Nadeko${VARIANT_TAGS}-$(date +%y%m%d)-$(date +%H%M)-${GITHUB_SHA:0:9}"
+          echo "ARTIFACT_NAME=$ARTIFACT_NAME" >> "$GITHUB_ENV"
           echo "Artifact name: $ARTIFACT_NAME"
 
       - name: Package AnyKernel3
@@ -92,26 +167,27 @@ jobs:
           cd anykernel
           rm -f zImage *.dtb
 
-          if [ -f "../out/arch/${KERNEL_ARCH}/boot/Image.gz-dtb" ]; then
-            cp ../out/arch/${KERNEL_ARCH}/boot/Image.gz-dtb Image.gz-dtb
+          BOOT="../out/arch/${KERNEL_ARCH}/boot"
+          if [ -f "${BOOT}/Image.gz-dtb" ]; then
+            cp "${BOOT}/Image.gz-dtb" Image.gz-dtb
             echo "✓ Copied Image.gz-dtb"
-          elif [ -f "../out/arch/${KERNEL_ARCH}/boot/Image.gz" ]; then
-            cp ../out/arch/${KERNEL_ARCH}/boot/Image.gz Image.gz
+          elif [ -f "${BOOT}/Image.gz" ]; then
+            cp "${BOOT}/Image.gz" Image.gz
             echo "✓ Copied Image.gz"
-          elif [ -f "../out/arch/${KERNEL_ARCH}/boot/Image" ]; then
-            cp ../out/arch/${KERNEL_ARCH}/boot/Image Image
+          elif [ -f "${BOOT}/Image" ]; then
+            cp "${BOOT}/Image" Image
             echo "✓ Copied Image"
           else
             echo "✗ No kernel image found!"
-            ls -lah ../out/arch/${KERNEL_ARCH}/boot/
+            ls -lah "${BOOT}/"
             exit 1
           fi
 
-          cp ../out/arch/${KERNEL_ARCH}/boot/dtb*.img . 2>/dev/null || echo "No DTB files"
+          cp "${BOOT}"/dtb*.img . 2>/dev/null || echo "No DTB files"
 
-          cat > anykernel.sh << 'EOF'
+          cat > anykernel.sh << EOF
           properties() { '
-          kernel.string=
+          kernel.string=${KERNEL_STRING}
           do.devicecheck=1
           device.name1=blossom
           device.name2=dandelion
@@ -134,109 +210,100 @@ jobs:
           write_boot;
           EOF
 
-          zip -r9 ../${ARTIFACT_NAME}.zip * -x .git README.md *placeholder
+          zip -r9 "../${ARTIFACT_NAME}.zip" * -x .git README.md '*placeholder'
 
-          Z_MD5=$(md5sum ../${ARTIFACT_NAME}.zip | cut -d ' ' -f1)
-          echo "Z_MD5=$Z_MD5" >> $GITHUB_ENV
-
-      - name: Package Prebuilt Artifacts
-        run: |
-          echo "Creating prebuilt artifacts package..."
-          mkdir -p prebuilt/modules
-          mkdir -p prebuilt/headers
-
-          if [ -f "out/arch/${KERNEL_ARCH}/boot/Image.gz-dtb" ]; then
-            cp out/arch/${KERNEL_ARCH}/boot/Image.gz-dtb prebuilt/kernel
-            echo "✓ Copied Image.gz-dtb as kernel"
-          elif [ -f "out/arch/${KERNEL_ARCH}/boot/Image.gz" ]; then
-            cp out/arch/${KERNEL_ARCH}/boot/Image.gz prebuilt/kernel
-            echo "✓ Copied Image.gz as kernel"
-          elif [ -f "out/arch/${KERNEL_ARCH}/boot/Image" ]; then
-            cp out/arch/${KERNEL_ARCH}/boot/Image prebuilt/kernel
-            echo "✓ Copied Image as kernel"
-          else
-            echo "✗ No kernel image found!"
-            exit 1
-          fi
-
-          if [ -f "out/arch/${KERNEL_ARCH}/boot/dtb.img" ]; then
-            cp out/arch/${KERNEL_ARCH}/boot/dtb.img prebuilt/
-            echo "✓ Copied dtb.img"
-          else
-            echo "⚠ No dtb.img found"
-          fi
-
-          if [ -f "out/arch/${KERNEL_ARCH}/boot/dtbo.img" ]; then
-            cp out/arch/${KERNEL_ARCH}/boot/dtbo.img prebuilt/
-            echo "✓ Copied dtbo.img"
-          else
-            echo "⚠ No dtbo.img found"
-          fi
-
-          MODULES_FOUND=$(find out/ -name "*.ko" -print -quit)
-          if [ -n "$MODULES_FOUND" ]; then
-            find out/ -name "*.ko" -exec cp {} prebuilt/modules/ \;
-            echo "✓ Copied kernel modules"
-          else
-            echo "⚠ No kernel modules found"
-          fi
-
-          if [ -d "out/staging/usr/include" ]; then
-            cp -r out/staging/usr/include prebuilt/headers/
-            echo "✓ Copied headers from out/staging/usr/include"
-          elif [ -d "usr/include" ]; then
-            cp -r usr/include prebuilt/headers/
-            echo "✓ Copied headers from usr/include"
-          else
-            echo "⚠ No headers found"
-          fi
-
-          cd prebuilt
-          zip -r9 ../${ARTIFACT_NAME}-prebuilts.zip *
-
-      - name: Upload AnyKernel package
-        uses: actions/upload-artifact@v7
-        with:
-          name: ${{ env.ARTIFACT_NAME }}
-          path: ${{ env.ARTIFACT_NAME }}.zip
-          retention-days: 30
-
-      - name: Upload Prebuilt Artifacts
-        uses: actions/upload-artifact@v7
-        with:
-          name: ${{ env.ARTIFACT_NAME }}-prebuilts
-          path: ${{ env.ARTIFACT_NAME }}-prebuilts.zip
-          retention-days: 30
+          Z_MD5=$(md5sum "../${ARTIFACT_NAME}.zip" | cut -d ' ' -f1)
+          echo "Z_MD5=$Z_MD5" >> "$GITHUB_ENV"
 
       - name: Upload build log
-        uses: actions/upload-artifact@v7
         if: always()
+        uses: actions/upload-artifact@v7
         with:
-          name: build-log-${{ env.ARTIFACT_NAME }}
+          name: build-log-${{ env.ARTIFACT_NAME || github.run_id }}
           path: build.log
+          if-no-files-found: ignore
           retention-days: 7
 
       - name: Telegram notification
         if: always()
+        env:
+          JOB_STATUS: ${{ job.status }}
+          ARTIFACT_NAME: ${{ env.ARTIFACT_NAME }}
+          Z_MD5: ${{ env.Z_MD5 }}
+          B_TIME: ${{ env.B_TIME }}
+          KERNEL_VER: ${{ env.KERNEL_VER }}
         run: |
-          COMPILER_VER=$(/tmp/shattered/bin/clang --version | head -1 | sed -E 's/ *\([^)]*\)//g')
-          if [ "${{ job.status }}" == "success" ]; then
-            B_MIN=$((${{ env.B_TIME }} / 60))
-            B_SEC=$((${{ env.B_TIME }} % 60))
-            KERNEL_VER=$(cat out/include/config/kernel.release 2>/dev/null || echo "unknown")
-            CAPTION=$(printf "build succeeded in %sm, %ss\nmd5: \`%s\`\ncompiler: %s" "$B_MIN" "$B_SEC" "${{ env.Z_MD5 }}" "$COMPILER_VER")
-            for CHAT in "$GROUP_CHAT_ID"; do
-              curl -s -F chat_id="$CHAT" $( [ "$CHAT" = "$GROUP_CHAT_ID" ] && echo "-F message_thread_id=2" ) \
-                -F document=@${{ env.ARTIFACT_NAME }}.zip \
-                -F caption="$CAPTION" \
-                -F parse_mode=Markdown \
-                "https://api.telegram.org/bot${BOT_TOKEN}/sendDocument"
-            done
+          set -eo pipefail
+          esc() { sed -e 's/&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>/\&gt;/g'; }
+
+          CLANG_BIN="${CLANG_DIR:-/tmp/clang}/bin"
+          CLANG_LINE=$("${CLANG_BIN}/clang" --version 2>/dev/null | head -1 | sed -E 's/ *\([^)]*\)//g' || true)
+          LLD_LINE=$("${CLANG_BIN}/ld.lld" --version 2>/dev/null | head -1 | sed -E 's/ *\([^)]*\)//g' || true)
+          COMPILER_VER="$CLANG_LINE"
+          if [ -n "$LLD_LINE" ]; then
+            COMPILER_VER="${COMPILER_VER}, ${LLD_LINE}"
+          fi
+          COMPILER_VER=$(printf '%s' "$COMPILER_VER" | esc)
+
+          THREAD_ARG=()
+          if [ -n "${THREAD_ID:-}" ]; then
+            THREAD_ARG=(-F "message_thread_id=${THREAD_ID}")
+          fi
+
+          if [ "$JOB_STATUS" = "success" ]; then
+            B_MIN=$(( ${B_TIME:-0} / 60 ))
+            B_SEC=$(( ${B_TIME:-0} % 60 ))
+            SIZE=$(du -h "${ARTIFACT_NAME}.zip" 2>/dev/null | cut -f1 || true)
+            CAPTION="✅ <b>Nadeko Kernel</b> — build finished"$'\n\n'
+            CAPTION+="📦 <b>Variant:</b> Vanilla"$'\n'
+            CAPTION+="🐧 <b>Kernel:</b> <code>${KERNEL_VER}</code>"$'\n\n'
+            CAPTION+="🔧 <b>Compiler:</b> ${COMPILER_VER}"$'\n'
+            CAPTION+="⏱ <b>Build time:</b> ${B_MIN}m ${B_SEC}s"$'\n'
+            if [ -n "$SIZE" ]; then
+              CAPTION+="💾 <b>Size:</b> ${SIZE}"$'\n'
+            fi
+            CAPTION+="🔐 <b>MD5:</b> <code>${Z_MD5}</code>"
+            bash .github/scripts/tg.sh "$(printf '📤 <b>Nadeko Kernel</b> — uploading artifact\n\n📦 <b>Variant:</b> Vanilla\n\n⏳ <i>Sending your zip to Telegram…</i>')"
+            curl -s -F "chat_id=${GROUP_CHAT_ID}" "${THREAD_ARG[@]}" \
+              -F "document=@${ARTIFACT_NAME}.zip" \
+              --form-string "caption=${CAPTION}" \
+              -F parse_mode=HTML \
+              "https://api.telegram.org/bot${BOT_TOKEN}/sendDocument" > /dev/null
+            bash .github/scripts/tg.sh --delete
+          elif [ "$JOB_STATUS" = "cancelled" ]; then
+            CAPTION="⏹ <b>Nadeko Kernel</b> — build cancelled"$'\n\n'
+            CAPTION+="📦 <b>Variant:</b> Vanilla"$'\n'
+            curl -s -F "chat_id=${GROUP_CHAT_ID}" "${THREAD_ARG[@]}" \
+              --form-string "text=${CAPTION}" \
+              -F parse_mode=HTML \
+              "https://api.telegram.org/bot${BOT_TOKEN}/sendMessage" > /dev/null
+            bash .github/scripts/tg.sh --delete
           else
-            for CHAT in "$GROUP_CHAT_ID"; do
-              curl -s -F chat_id="$CHAT" $( [ "$CHAT" = "$GROUP_CHAT_ID" ] && echo "-F message_thread_id=2" ) \
-                -F document=@build.log \
-                -F caption="build failed. check log." \
-                "https://api.telegram.org/bot${BOT_TOKEN}/sendDocument"
-            done
+            bash .github/scripts/tg.sh "$(printf '❌ <b>Nadeko Kernel</b> — build failed\n\n📦 <b>Variant:</b> Vanilla\n\n⏳ <i>Posting the build log and error…</i>')"
+            CAPTION="❌ <b>Nadeko Kernel</b> — build failed"$'\n\n'
+            CAPTION+="📦 <b>Variant:</b> Vanilla"$'\n'
+            ERR_RAW=""
+            if [ -f build.log ]; then
+              ERR_RAW=$(grep -aE "error:|Error [0-9]+|undefined reference|fatal error|FAILED|rejected|No such file|No rule to make" build.log | head -10 || true)
+              if [ -z "$ERR_RAW" ]; then
+                ERR_RAW=$(tail -12 build.log || true)
+              fi
+            fi
+            if [ -n "$ERR_RAW" ]; then
+              ERR=$(printf '%s' "$ERR_RAW" | esc | head -c 450 | sed -E 's/&[A-Za-z]*$//')
+              CAPTION+=$'\n\n'"🚨 <b>Error:</b>"$'\n'"<pre>${ERR}</pre>"
+            fi
+            if [ -f build.log ]; then
+              curl -s -F "chat_id=${GROUP_CHAT_ID}" "${THREAD_ARG[@]}" \
+                -F "document=@build.log" \
+                --form-string "caption=${CAPTION}" \
+                -F parse_mode=HTML \
+                "https://api.telegram.org/bot${BOT_TOKEN}/sendDocument" > /dev/null
+            else
+              curl -s -F "chat_id=${GROUP_CHAT_ID}" "${THREAD_ARG[@]}" \
+                --form-string "text=${CAPTION}" \
+                -F parse_mode=HTML \
+                "https://api.telegram.org/bot${BOT_TOKEN}/sendMessage" > /dev/null
+            fi
+            bash .github/scripts/tg.sh --delete
           fi

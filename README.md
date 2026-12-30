@@ -24,14 +24,12 @@ Custom Linux 4.19 (non-GKI) kernel for the Xiaomi blossom family (MT6762 / MT676
 
 ## Variants
 
-Builds ship NadekoSU + SUSFS v2.4.0.
-
-| Variant | Root | SUSFS | CPU OC |
+| Workflow | Root | SUSFS | CPU OC |
 |---|---|---|---|
-| `nadekosu-susfs` | NadekoSU | ✓ | – |
-| `nadekosu-susfs-oc` | NadekoSU | ✓ | ✓ |
+| **Build Nadeko Kernel** | NadekoSU | v2.4.0 | ✓ |
+| **Build Nadeko Kernel Vanilla** | – | – | – |
 
-OC builds raise the CPU L cluster to up to 2501 MHz at 1.200 V.
+The NadekoSU + SUSFS + OC build raises the CPU L cluster to up to 2501 MHz at 1.200 V.
 
 ## Installation
 
@@ -48,9 +46,8 @@ OC builds raise the CPU L cluster to up to 2501 MHz at 1.200 V.
 Builds run on GitHub Actions:
 
 1. Fork this repository.
-2. Open **Actions → Build Nadeko Kernel → Run workflow**.
-3. Tick the variant(s) — `nadekosu_susfs_oc` is ticked by default, `nadekosu_susfs` is also available — and pick a compiler: `neutron` (default), `geopelia`, `crdroid`, `proton`, `zyc` or `greenforce`.
-4. Download the zip from the run's artifacts.
+2. Open **Actions → Build Nadeko Kernel → Run workflow** (NadekoSU + SUSFS + OC) or **Build Nadeko Kernel Vanilla**.
+3. The finished zip is delivered to Telegram; the run keeps the build log.
 
 Telegram notifications: set the `TELEGRAM_BOT_TOKEN` and `TELEGRAM_GROUP_CHAT_ID` secrets and every build posts its result — the AnyKernel zip on success; on failure the build log plus the error lines.
 
