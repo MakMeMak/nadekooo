@@ -122,7 +122,7 @@ static uint32_t CheckSum(const u8 *data, size_t len)
 	uint32_t i = 0;
 	uint32_t checksum = 0;
 
-	for (i = 0 ; i < len+1 ; i++)
+	for (i = 0 ; i < len ; i++)
 		checksum += data[i];
 
 	checksum += len;
@@ -154,8 +154,17 @@ static int32_t nvt_bin_header_parser(const u8 *fwdata, size_t fwsize)
 	uint8_t ovly_sec_num = 0;
 	uint8_t ovly_info = 0;
 
+	if (fwsize < 0x30) {
+		NVT_ERR("firmware size too small (%zu)\n", fwsize);
+		return -EINVAL;
+	}
+
 	/* Find the header size */
 	addr_end = fwdata[0] + (fwdata[1] << 8) + (fwdata[2] << 16) + (fwdata[3] << 24);
+	if (addr_end > fwsize) {
+		NVT_ERR("header end (0x%08X) exceeds bin size (%zu)\n", addr_end, fwsize);
+		return -EINVAL;
+	}
 	pos = 0x30;	// info section start at 0x30 offset
 	while (pos < addr_end) {
 		info_sec_num ++;
@@ -198,7 +207,7 @@ static int32_t nvt_bin_header_parser(const u8 *fwdata, size_t fwsize)
 			if (ts->hw_crc)
 				bin_map[list].crc = byte_to_word(&fwdata[0x18 + list*4]);
 			else { //ts->hw_crc
-				if ((bin_map[list].BIN_addr + bin_map[list].size) < fwsize)
+				if ((unsigned long long)bin_map[list].BIN_addr + bin_map[list].size <= fwsize)
 					bin_map[list].crc = CheckSum(&fwdata[bin_map[list].BIN_addr], bin_map[list].size);
 				else {
 					NVT_ERR("access range (0x%08X to 0x%08X) is larger than bin size!\n",
@@ -207,9 +216,9 @@ static int32_t nvt_bin_header_parser(const u8 *fwdata, size_t fwsize)
 				}
 			} //ts->hw_crc
 			if (list == 0)
-				sprintf(bin_map[list].name, "ILM");
+				strscpy(bin_map[list].name, "ILM", sizeof(bin_map[list].name));
 			else if (list == 1)
-				sprintf(bin_map[list].name, "DLM");
+				strscpy(bin_map[list].name, "DLM", sizeof(bin_map[list].name));
 		}
 
 		/*
@@ -219,6 +228,8 @@ static int32_t nvt_bin_header_parser(const u8 *fwdata, size_t fwsize)
 		if ((list >= ilm_dlm_num) && (list < (ilm_dlm_num + info_sec_num))) {
 			/* others partition located at 0x30 offset */
 			pos = 0x30 + (0x10 * (list - ilm_dlm_num));
+			if ((unsigned long long)pos + 0x10 > fwsize)
+				return -EINVAL;
 
 			bin_map[list].SRAM_addr = byte_to_word(&fwdata[pos]);
 			bin_map[list].size = byte_to_word(&fwdata[pos+4]);
@@ -226,7 +237,7 @@ static int32_t nvt_bin_header_parser(const u8 *fwdata, size_t fwsize)
 			if (ts->hw_crc)
 				bin_map[list].crc = byte_to_word(&fwdata[pos+12]);
 			else { //ts->hw_crc
-				if ((bin_map[list].BIN_addr + bin_map[list].size) < fwsize)
+				if ((unsigned long long)bin_map[list].BIN_addr + bin_map[list].size <= fwsize)
 					bin_map[list].crc = CheckSum(&fwdata[bin_map[list].BIN_addr], bin_map[list].size);
 				else {
 					NVT_ERR("access range (0x%08X to 0x%08X) is larger than bin size!\n",
@@ -236,9 +247,9 @@ static int32_t nvt_bin_header_parser(const u8 *fwdata, size_t fwsize)
 			} //ts->hw_crc
 			/* detect header end to protect parser function */
 			if ((bin_map[list].BIN_addr == 0) && (bin_map[list].size != 0)) {
-				sprintf(bin_map[list].name, "Header");
+				strscpy(bin_map[list].name, "Header", sizeof(bin_map[list].name));
 			} else {
-				sprintf(bin_map[list].name, "Info-%u", (unsigned int)(list - ilm_dlm_num));
+				snprintf(bin_map[list].name, sizeof(bin_map[list].name), "Info-%u", (unsigned int)(list - ilm_dlm_num));
 			}
 		}
 
@@ -248,6 +259,9 @@ static int32_t nvt_bin_header_parser(const u8 *fwdata, size_t fwsize)
 		 */
 		if (list >= (ilm_dlm_num + info_sec_num)) {
 			/* overlay info located at DLM (list = 1) start addr */
+			if ((unsigned long long)bin_map[1].BIN_addr +
+			    (0x10ULL * (list - ilm_dlm_num - info_sec_num)) + 0x10 > fwsize)
+				return -EINVAL;
 			pos = bin_map[1].BIN_addr + (0x10 * (list- ilm_dlm_num - info_sec_num));
 
 			bin_map[list].SRAM_addr = byte_to_word(&fwdata[pos]);
@@ -256,7 +270,7 @@ static int32_t nvt_bin_header_parser(const u8 *fwdata, size_t fwsize)
 			if (ts->hw_crc)
 				bin_map[list].crc = byte_to_word(&fwdata[pos+12]);
 			else { //ts->hw_crc
-				if ((bin_map[list].BIN_addr + bin_map[list].size) < fwsize)
+				if ((unsigned long long)bin_map[list].BIN_addr + bin_map[list].size <= fwsize)
 					bin_map[list].crc = CheckSum(&fwdata[bin_map[list].BIN_addr], bin_map[list].size);
 				else {
 					NVT_ERR("access range (0x%08X to 0x%08X) is larger than bin size!\n",
@@ -264,11 +278,11 @@ static int32_t nvt_bin_header_parser(const u8 *fwdata, size_t fwsize)
 					return -EINVAL;
 				}
 			} //ts->hw_crc
-			sprintf(bin_map[list].name, "Overlay-%u", (unsigned int)(list - ilm_dlm_num - info_sec_num));
+			snprintf(bin_map[list].name, sizeof(bin_map[list].name), "Overlay-%u", (unsigned int)(list - ilm_dlm_num - info_sec_num));
 		}
 
 		/* BIN size error detect */
-		if ((bin_map[list].BIN_addr + bin_map[list].size) > fwsize) {
+		if ((unsigned long long)bin_map[list].BIN_addr + bin_map[list].size > fwsize) {
 			NVT_ERR("access range (0x%08X to 0x%08X) is larger than bin size!\n",
 					bin_map[list].BIN_addr, bin_map[list].BIN_addr + bin_map[list].size);
 			return -EINVAL;
@@ -589,19 +603,18 @@ static int32_t nvt_write_firmware(const u8 *fwdata, size_t fwsize)
 //		NVT_LOG("[%d][%s] SRAM (0x%08X), SIZE (0x%08X), BIN (0x%08X)\n",
 //				list, name, SRAM_addr, size, BIN_addr);
 
-		/* Check data size */
-		if ((BIN_addr + size) > fwsize) {
-			NVT_ERR("access range (0x%08X to 0x%08X) is larger than bin size!\n",
-					BIN_addr, BIN_addr + size);
-			ret = -EINVAL;
-			goto out;
-		}
-
 		/* ignore reserved partition (Reserved Partition size is zero) */
 		if (!size)
 			continue;
-		else
-			size = size +1;
+
+		/* writing size + 1 bytes must stay inside the firmware image */
+		if (BIN_addr >= fwsize || size >= fwsize - BIN_addr) {
+			NVT_ERR("access range (0x%08X to 0x%08X) is larger than bin size!\n",
+					BIN_addr, BIN_addr + size + 1);
+			ret = -EINVAL;
+			goto out;
+		}
+		size = size + 1;
 
 		/* write data to SRAM */
 		ret = nvt_write_sram(fwdata, SRAM_addr, size, BIN_addr);
@@ -673,40 +686,47 @@ This function will set hw crc reg before enable crc function.
 return:
 	n.a.
 *******************************************************/
-static void nvt_set_bld_crc_bank(uint32_t DES_ADDR, uint32_t SRAM_ADDR,
+static int nvt_set_bld_crc_bank(uint32_t DES_ADDR, uint32_t SRAM_ADDR,
 		uint32_t LENGTH_ADDR, uint32_t size,
 		uint32_t G_CHECKSUM_ADDR, uint32_t crc)
 {
+	int32_t ret = -1;
+
 	/* write destination address */
-	nvt_set_page(DES_ADDR);
+	if (nvt_set_page(DES_ADDR) < 0)
+		return -EIO;
 	fwbuf[0] = DES_ADDR & 0x7F;
 	fwbuf[1] = (SRAM_ADDR) & 0xFF;
 	fwbuf[2] = (SRAM_ADDR >> 8) & 0xFF;
 	fwbuf[3] = (SRAM_ADDR >> 16) & 0xFF;
-	CTP_SPI_WRITE(ts->client, fwbuf, 4);
+	ret = CTP_SPI_WRITE(ts->client, fwbuf, 4);
+	if (ret < 0)
+		return ret;
 
 	/* write length */
-	//nvt_set_page(LENGTH_ADDR);
 	fwbuf[0] = LENGTH_ADDR & 0x7F;
 	fwbuf[1] = (size) & 0xFF;
 	fwbuf[2] = (size >> 8) & 0xFF;
 	fwbuf[3] = (size >> 16) & 0x01;
 	if (ts->hw_crc == 1) {
-		CTP_SPI_WRITE(ts->client, fwbuf, 3);
+		ret = CTP_SPI_WRITE(ts->client, fwbuf, 3);
 	} else if (ts->hw_crc > 1) {
-		CTP_SPI_WRITE(ts->client, fwbuf, 4);
+		ret = CTP_SPI_WRITE(ts->client, fwbuf, 4);
+	} else {
+		ret = 0;
 	}
+	if (ret < 0)
+		return ret;
 
 	/* write golden dlm checksum */
-	//nvt_set_page(G_CHECKSUM_ADDR);
 	fwbuf[0] = G_CHECKSUM_ADDR & 0x7F;
 	fwbuf[1] = (crc) & 0xFF;
 	fwbuf[2] = (crc >> 8) & 0xFF;
 	fwbuf[3] = (crc >> 16) & 0xFF;
 	fwbuf[4] = (crc >> 24) & 0xFF;
-	CTP_SPI_WRITE(ts->client, fwbuf, 5);
+	ret = CTP_SPI_WRITE(ts->client, fwbuf, 5);
 
-	return;
+	return ret;
 }
 
 /*******************************************************
@@ -717,19 +737,24 @@ This function will set ILM and DLM crc information to register.
 return:
 	n.a.
 *******************************************************/
-static void nvt_set_bld_hw_crc(void)
+static int nvt_set_bld_hw_crc(void)
 {
+	int32_t ret = 0;
+
 	/* [0] ILM */
 	/* write register bank */
-	nvt_set_bld_crc_bank(ts->mmap->ILM_DES_ADDR, bin_map[0].SRAM_addr,
+	ret = nvt_set_bld_crc_bank(ts->mmap->ILM_DES_ADDR, bin_map[0].SRAM_addr,
 			ts->mmap->ILM_LENGTH_ADDR, bin_map[0].size,
 			ts->mmap->G_ILM_CHECKSUM_ADDR, bin_map[0].crc);
+	if (ret < 0)
+		return ret;
 
 	/* [1] DLM */
 	/* write register bank */
-	nvt_set_bld_crc_bank(ts->mmap->DLM_DES_ADDR, bin_map[1].SRAM_addr,
+	ret = nvt_set_bld_crc_bank(ts->mmap->DLM_DES_ADDR, bin_map[1].SRAM_addr,
 			ts->mmap->DLM_LENGTH_ADDR, bin_map[1].size,
 			ts->mmap->G_DLM_CHECKSUM_ADDR, bin_map[1].crc);
+	return ret;
 }
 
 /*******************************************************
@@ -779,7 +804,8 @@ static int32_t nvt_download_firmware_hw_crc(void)
 				NVT_ERR("Retry %u: falling back SPI speed to %u Hz\n",
 					retry, fallback_hz);
 				ts->client->max_speed_hz = fallback_hz;
-				spi_setup(ts->client);
+				if (spi_setup(ts->client))
+					NVT_ERR("spi_setup failed at fallback speed %u Hz\n", fallback_hz);
 			}
 			/* Persist fallback to 20.0 MHz (200) after 2 consecutive CRC failures */
 			if (++fw_crc_fail_streak >= 2U) {
@@ -801,7 +827,8 @@ static int32_t nvt_download_firmware_hw_crc(void)
 		if (ts->client->max_speed_hz != orig_speed_hz) {
 			u32 prev_hz = ts->client->max_speed_hz;
 			ts->client->max_speed_hz = orig_speed_hz;
-			spi_setup(ts->client);
+			if (spi_setup(ts->client))
+				NVT_ERR("spi_setup failed restoring speed after fw write\n");
 			NVT_LOG("SPI speed restored after fw write: %u.%u MHz -> %u.%u MHz (%u Hz)\n",
 				prev_hz / 1000000U, (prev_hz % 1000000U) / 100000U,
 				ts->client->max_speed_hz / 1000000U, (ts->client->max_speed_hz % 1000000U) / 100000U,
@@ -821,7 +848,11 @@ static int32_t nvt_download_firmware_hw_crc(void)
 #endif
 
 		/* set ilm & dlm reg bank */
-		nvt_set_bld_hw_crc();
+		ret = nvt_set_bld_hw_crc();
+		if (ret) {
+			NVT_ERR("nvt_set_bld_hw_crc failed. (%d)\n", ret);
+			goto fail;
+		}
 
 		/* enable hw bld crc function */
 		nvt_bld_crc_enable();
@@ -855,7 +886,8 @@ fail:
 	if (ts->client->max_speed_hz != orig_speed_hz) {
 		u32 prev_hz = ts->client->max_speed_hz;
 		ts->client->max_speed_hz = orig_speed_hz;
-		spi_setup(ts->client);
+		if (spi_setup(ts->client))
+			NVT_ERR("spi_setup failed restoring speed after fw download\n");
 		NVT_LOG("SPI speed restored after fw download: %u.%u MHz -> %u.%u MHz (%u Hz)\n",
 			prev_hz / 1000000U, (prev_hz % 1000000U) / 100000U,
 			ts->client->max_speed_hz / 1000000U, (ts->client->max_speed_hz % 1000000U) / 100000U,

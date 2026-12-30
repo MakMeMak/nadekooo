@@ -165,14 +165,23 @@ uint8_t bTouchIsAwake = 0;
 #if WAKEUP_GESTURE
 #define WAKEUP_OFF 4
 #define WAKEUP_ON 5
+static bool nvt_gesture_req_state;
+
+static void nvt_gesture_work_func(struct work_struct *work)
+{
+	lct_nvt_tp_gesture_callback(READ_ONCE(nvt_gesture_req_state));
+}
+
+static DECLARE_WORK(nvt_gesture_work, nvt_gesture_work_func);
+
 int nvt_gesture_switch(struct input_dev *dev, unsigned int type, unsigned int code, int value)
 {
 	NVT_LOG("Enter. type = %u, code = %u, value = %d\n", type, code, value);
 	if (type == EV_SYN && code == SYN_CONFIG) {
-		if (value == WAKEUP_OFF)
-			lct_nvt_tp_gesture_callback(false);
-		else if (value == WAKEUP_ON)
-			lct_nvt_tp_gesture_callback(true);
+		if (value == WAKEUP_OFF || value == WAKEUP_ON) {
+			WRITE_ONCE(nvt_gesture_req_state, (value == WAKEUP_ON));
+			schedule_work(&nvt_gesture_work);
+		}
 	}
 	NVT_LOG("Exit\n");
 	return 0;
@@ -183,6 +192,8 @@ int nvt_gesture_switch(struct input_dev *dev, unsigned int type, unsigned int co
 #if NVT_USB_PLUGIN
 void nvt_ts_usb_event_callback(void)
 {
+	if (!ts)
+		return;
 	schedule_work(&nvt_usb_plugin_work);
 }
 
@@ -194,7 +205,7 @@ static void nvt_ts_usb_plugin_work_func(struct work_struct *work)
 	int32_t ret = 0;
 	int cur_state = !!g_touchscreen_usb_pulgin.usb_plugged_in;
 
-	if (!bTouchIsAwake)
+	if (!ts || !READ_ONCE(bTouchIsAwake))
 		return;
 
 	if (cur_state == READ_ONCE(last_nvt_usb_state))
@@ -203,7 +214,7 @@ static void nvt_ts_usb_plugin_work_func(struct work_struct *work)
 	msleep(35);
 	mutex_lock(&ts->lock);
 	cur_state = !!g_touchscreen_usb_pulgin.usb_plugged_in;
-	if (!bTouchIsAwake || cur_state == READ_ONCE(last_nvt_usb_state)) {
+	if (!READ_ONCE(bTouchIsAwake) || cur_state == READ_ONCE(last_nvt_usb_state)) {
 		mutex_unlock(&ts->lock);
 		return;
 	}
@@ -245,22 +256,17 @@ return:
 *******************************************************/
 static void nvt_irq_enable(bool enable)
 {
-	struct irq_desc *desc;
+	if (!ts || ts->client->irq <= 0)
+		return;
 
 	if (enable) {
-		if (!ts->irq_enabled) {
+		if (atomic_cmpxchg(&ts->irq_enabled, 0, 1) == 0)
 			enable_irq(ts->client->irq);
-			ts->irq_enabled = true;
-		}
 	} else {
-		if (ts->irq_enabled) {
+		if (atomic_cmpxchg(&ts->irq_enabled, 1, 0) == 1)
 			disable_irq(ts->client->irq);
-			ts->irq_enabled = false;
-		}
 	}
-
-	desc = irq_to_desc(ts->client->irq);
-	NVT_LOG("enable=%d, desc->depth=%d\n", enable, desc->depth);
+	NVT_LOG("enable=%d\n", enable);
 }
 
 /*******************************************************
@@ -803,7 +809,7 @@ info_retry:
 	ts->y_num = buf[4];
 	ts->abs_x_max = (uint16_t)((buf[5] << 8) | buf[6]);
 	ts->abs_y_max = (uint16_t)((buf[7] << 8) | buf[8]);
-	ts->max_button_num = buf[11];
+	ts->max_button_num = min_t(uint8_t, buf[11], (uint8_t)TOUCH_KEY_NUM);
 
 	//---clear x_num, y_num if fw info is broken---
 	if ((buf[1] + buf[2]) != 0xFF) {
@@ -1334,7 +1340,7 @@ static void nvt_apply_game_mode_boost(bool enable)
 	uint8_t buf[4] = {0};
 	int32_t ret;
 
-	if (!bTouchIsAwake)
+	if (!READ_ONCE(bTouchIsAwake))
 		return;
 
 	ret = nvt_set_page(ts->mmap->EVENT_BUF_ADDR | EVENT_MAP_HOST_CMD);
@@ -1378,7 +1384,7 @@ static ssize_t game_mode_boost_store(struct kobject *kobj, struct kobj_attribute
 	if (ret)
 		return ret;
 	WRITE_ONCE(game_mode_boost, val);
-	if (bTouchIsAwake && ts) {
+	if (READ_ONCE(bTouchIsAwake) && ts) {
 		mutex_lock(&ts->lock);
 		nvt_apply_game_mode_boost(val);
 		mutex_unlock(&ts->lock);
@@ -1401,7 +1407,7 @@ static ssize_t drift_monitor_enable_store(struct kobject *kobj, struct kobj_attr
 	WRITE_ONCE(drift_monitor_enable, val);
 	if (val) {
 		diff_drift_streak = 0;
-		if (bTouchIsAwake && nvt_diff_check_wq)
+		if (READ_ONCE(bTouchIsAwake) && nvt_diff_check_wq)
 			mod_delayed_work(nvt_diff_check_wq, &nvt_diff_check_work,
 					 msecs_to_jiffies(clamp_t(unsigned int, READ_ONCE(delay_after_touch_ms), 50U, 10000U)));
 		if (READ_ONCE(debug_logs))
@@ -1526,19 +1532,19 @@ static int nvt_do_fw_recovery(const char *reason, bool verbose)
 	bool was_irq_enabled;
 	int32_t ret = 0;
 
-	if (!bTouchIsAwake)
+	if (!READ_ONCE(bTouchIsAwake))
 		return -EAGAIN;
 
 	if (atomic_xchg(&recovery_in_progress, 1))
 		return -EBUSY;
 
-	was_irq_enabled = READ_ONCE(ts->irq_enabled);
+	was_irq_enabled = (atomic_read(&ts->irq_enabled) != 0);
 	if (was_irq_enabled)
 		nvt_irq_enable(false);
 
 	mutex_lock(&ts->lock);
 
-	if (!bTouchIsAwake) {
+	if (!READ_ONCE(bTouchIsAwake)) {
 		ret = -EAGAIN;
 		goto out_unlock;
 	}
@@ -1574,8 +1580,10 @@ static int nvt_do_fw_recovery(const char *reason, bool verbose)
 #endif
 	}
 
+	nvt_set_page(ts->mmap->EVENT_BUF_ADDR);
+
 out_unlock:
-	if (was_irq_enabled && bTouchIsAwake)
+	if (was_irq_enabled && READ_ONCE(bTouchIsAwake))
 		nvt_irq_enable(true);
 	mutex_unlock(&ts->lock);
 	atomic_set(&recovery_in_progress, 0);
@@ -1619,7 +1627,7 @@ static void nvt_esd_check_func(struct work_struct *work)
 	bool irq_storm = (empty_irqs > 450);
 	bool touch_stuck = (timer > NVT_TOUCH_ESD_CHECK_PERIOD) && (atomic_read(&active_fingers) > 0);
 
-	if (esd_check && bTouchIsAwake && ((timer > NVT_TOUCH_ESD_CHECK_PERIOD) || irq_storm)) {
+	if (esd_check && READ_ONCE(bTouchIsAwake) && ((timer > NVT_TOUCH_ESD_CHECK_PERIOD) || irq_storm)) {
 		mutex_lock(&ts->lock);
 		if (irq_storm || touch_stuck) {
 			NVT_ERR("ESD recovery triggered (timer=%d, storm=%d/%d, touch_stuck=%d, retry=%d)\n",
@@ -1787,7 +1795,7 @@ static void nvt_diff_check_func(struct work_struct *work)
 	int status = 0;
 	bool log_sum = READ_ONCE(debug_logs);
 
-	if (!bTouchIsAwake || !READ_ONCE(drift_monitor_enable))
+	if (!READ_ONCE(bTouchIsAwake) || !READ_ONCE(drift_monitor_enable))
 		return;
 
 	if (atomic_read(&active_fingers) > 0) {
@@ -1796,7 +1804,7 @@ static void nvt_diff_check_func(struct work_struct *work)
 	}
 
 	mutex_lock(&ts->lock);
-	if (bTouchIsAwake && READ_ONCE(drift_monitor_enable) && (atomic_read(&active_fingers) == 0))
+	if (READ_ONCE(bTouchIsAwake) && READ_ONCE(drift_monitor_enable) && (atomic_read(&active_fingers) == 0))
 		status = nvt_check_diff_drift();
 	mutex_unlock(&ts->lock);
 
@@ -1833,7 +1841,7 @@ static void nvt_diff_check_func(struct work_struct *work)
 		}
 	}
 
-	if (bTouchIsAwake && READ_ONCE(drift_monitor_enable) && nvt_diff_check_wq)
+	if (READ_ONCE(bTouchIsAwake) && READ_ONCE(drift_monitor_enable) && nvt_diff_check_wq)
 		queue_delayed_work(nvt_diff_check_wq, &nvt_diff_check_work, next_delay);
 }
 #endif /* #if NVT_TOUCH_DIFF_CHECK */
@@ -1861,10 +1869,8 @@ static uint8_t nvt_wdt_fw_recovery(uint8_t *point_data)
 		}
 	}
 
-	if (recovery_cnt == 1)
-		nvt_release_all_fingers();
-
 	if (recovery_cnt > recovery_cnt_max) {
+		nvt_release_all_fingers();
 		recovery_enable = true;
 		recovery_cnt = 0;
 	}
@@ -1902,6 +1908,16 @@ return:
 *******************************************************/
 atomic_t touch_irq_pending = ATOMIC_INIT(0);
 
+static irqreturn_t nvt_ts_work_func(int irq, void *data);
+
+static void nvt_irq_retry_work_fn(struct work_struct *work)
+{
+	if (ts)
+		nvt_ts_work_func(0, NULL);
+}
+
+static DECLARE_DELAYED_WORK(nvt_irq_retry_work, nvt_irq_retry_work_fn);
+
 bool nvt_touch_irq_asserted(void)
 {
 	return gpio_is_valid(ts->irq_gpio) && (gpio_get_value(ts->irq_gpio) == 0);
@@ -1926,7 +1942,8 @@ static irqreturn_t nvt_ts_work_func(int irq, void *data)
 	if (ts->dev_pm_suspend && ts->is_gesture_mode) {
 		ret = wait_for_completion_timeout(&ts->dev_pm_suspend_completion, msecs_to_jiffies(700));
 		if (!ret) {
-			NVT_ERR("system(spi bus) can't finished resuming procedure, skip it");
+			NVT_ERR("system(spi bus) can't finished resuming procedure, retrying later");
+			schedule_delayed_work(&nvt_irq_retry_work, msecs_to_jiffies(20));
 			return IRQ_HANDLED;
 		}
 	}
@@ -1936,7 +1953,7 @@ static irqreturn_t nvt_ts_work_func(int irq, void *data)
 	mutex_lock(&ts->lock);
 	atomic_set(&touch_irq_pending, 0);
 
-	if (unlikely(READ_ONCE(fifo_fast_read)) && likely(bTouchIsAwake)) {
+	if (unlikely(READ_ONCE(fifo_fast_read)) && likely(READ_ONCE(bTouchIsAwake))) {
 		/* 20 bytes = 1 addr + 3 finger slots (18B) + 4th slot header byte (fits in 32B HW FIFO) */
 		ret = nvt_ts_read_touch_packet(ts->client, point_data, 20);
 		if (likely(ret == 0)) {
@@ -1994,9 +2011,11 @@ static irqreturn_t nvt_ts_work_func(int irq, void *data)
 #endif /* #if NVT_TOUCH_ESD_PROTECT */
 
 #if WAKEUP_GESTURE
-	if (unlikely(bTouchIsAwake == 0)) {
-		input_id = (uint8_t)(point_data[1] >> 3);
-		nvt_ts_wakeup_gesture_report(input_id, point_data);
+	if (unlikely(READ_ONCE(bTouchIsAwake) == 0)) {
+		if (ts->is_gesture_mode) {
+			input_id = (uint8_t)(point_data[1] >> 3);
+			nvt_ts_wakeup_gesture_report(input_id, point_data);
+		}
 		mutex_unlock(&ts->lock);
 		return IRQ_HANDLED;
 	}
@@ -2062,7 +2081,7 @@ static irqreturn_t nvt_ts_work_func(int irq, void *data)
 			if (prev_fingers == 0 && finger_cnt > 0) {
 				cancel_delayed_work(&nvt_diff_check_work);
 			} else if (prev_fingers > 0 && finger_cnt == 0 &&
-				   bTouchIsAwake && READ_ONCE(drift_monitor_enable)) {
+				   READ_ONCE(bTouchIsAwake) && READ_ONCE(drift_monitor_enable)) {
 				unsigned int rdelay = clamp_t(unsigned int, READ_ONCE(delay_after_touch_ms), 50, 10000);
 				mod_delayed_work(nvt_diff_check_wq, &nvt_diff_check_work, msecs_to_jiffies(rdelay));
 			}
@@ -2253,13 +2272,16 @@ return:
 static int32_t nvt_ts_enable_regulator(bool en)
 {
 	static bool status = false;
+	static DEFINE_MUTEX(regulator_state_lock);
 	int32_t ret = 0;
 
+	mutex_lock(&regulator_state_lock);
+
 	if (status == en) {
+		mutex_unlock(&regulator_state_lock);
 		NVT_LOG("Already %s touch regulator", en?"enable":"disable");
 		return 0;
 	}
-	status = en;
 	NVT_LOG("%s touch regulator", en?"enable":"disable");
 
 	if (!en) {
@@ -2290,7 +2312,9 @@ static int32_t nvt_ts_enable_regulator(bool en)
 		}
 	}
 
-	return 0;
+	status = true;
+	ret = 0;
+	goto exit;
 
 disable_ibb_regulator:
 	if (ts->pwr_ibb)
@@ -2303,8 +2327,10 @@ disable_lab_regulator:
 disable_vdd_regulator:
 	if (ts->pwr_vdd)
 		regulator_disable(ts->pwr_vdd);
+	status = false;
 
 exit:
+	mutex_unlock(&regulator_state_lock);
 	return ret;
 }
 #endif
@@ -2350,7 +2376,7 @@ static int lct_tp_get_screen_angle_callback(void)
 	int32_t ret = -EIO;
 	uint8_t edge_reject_switch;
 
-	if (!bTouchIsAwake) {
+	if (!READ_ONCE(bTouchIsAwake)) {
 		NVT_ERR("tp is suspended\n");
 		return ret;
 	}
@@ -2396,7 +2422,7 @@ static int lct_tp_set_screen_angle_callback(int angle)
 	uint8_t tmp[3];
 	int ret = -EIO;
 
-	if (!bTouchIsAwake) {
+	if (!READ_ONCE(bTouchIsAwake)) {
 		NVT_ERR("tp is suspended\n");
 		return ret;
 	}
@@ -2487,6 +2513,7 @@ static int32_t nvt_ts_probe(struct spi_device *client)
 		break;
 	case TP_VENDOR_XNL:
 		memcpy(ts->boot_update_firmware_name, BOOT_UPDATE_XNL_FIRMWARE_NAME, sizeof(BOOT_UPDATE_XNL_FIRMWARE_NAME));
+		memcpy(ts->mp_update_firmware_name, MP_UPDATE_FIRMWARE_NAME, sizeof(MP_UPDATE_FIRMWARE_NAME));
 		break;
 
 
@@ -2568,6 +2595,13 @@ static int32_t nvt_ts_probe(struct spi_device *client)
 		goto err_gpio_config_failed;
 	}
 
+	client->irq = gpio_to_irq(ts->irq_gpio);
+	if (client->irq <= 0) {
+		NVT_ERR("invalid irq (%d)\n", client->irq);
+		ret = -EINVAL;
+		goto err_gpio_config_failed;
+	}
+
 	mutex_init(&ts->lock);
 	mutex_init(&ts->xbuf_lock);
 	mutex_init(&ts->reg_lock);
@@ -2619,7 +2653,11 @@ static int32_t nvt_ts_probe(struct spi_device *client)
 	ts->input_dev->propbit[0] = BIT(INPUT_PROP_DIRECT);
 
 #if MT_PROTOCOL_B
-	input_mt_init_slots(ts->input_dev, ts->max_touch_num, INPUT_MT_DIRECT | INPUT_MT_DROP_UNUSED);
+	ret = input_mt_init_slots(ts->input_dev, ts->max_touch_num, INPUT_MT_DIRECT | INPUT_MT_DROP_UNUSED);
+	if (ret) {
+		NVT_ERR("input_mt_init_slots failed (%d)\n", ret);
+		goto err_input_register_device_failed;
+	}
 #endif
 
 	input_set_abs_params(ts->input_dev, ABS_MT_PRESSURE, 0, TOUCH_FORCE_NUM, 0, 0);    //pressure = TOUCH_FORCE_NUM
@@ -2662,10 +2700,9 @@ static int32_t nvt_ts_probe(struct spi_device *client)
 	}
 
 	//---set int-pin & request irq---
-	client->irq = gpio_to_irq(ts->irq_gpio);
-	if (client->irq) {
+	if (client->irq > 0) {
 		NVT_LOG("int_trigger_type=%d\n", ts->int_trigger_type);
-		ts->irq_enabled = true;
+		atomic_set(&ts->irq_enabled, 1);
 		ret = request_threaded_irq(client->irq, NULL, nvt_ts_work_func,
 				ts->int_trigger_type | IRQF_ONESHOT, NVT_SPI_NAME, ts);
 		if (ret != 0) {
@@ -2830,22 +2867,23 @@ static int32_t nvt_ts_probe(struct spi_device *client)
 	if (!nvt_wdt_recovery_wq) {
 		NVT_ERR("nvt_wdt_recovery_wq create failed\n");
 		ret = -ENOMEM;
-		goto err_create_nvt_fwu_wq_failed;
+		goto err_after_fb_notif_failed;
 	}
 	INIT_WORK(&nvt_wdt_recovery_work, nvt_wdt_recovery_work_func);
 	last_wdt_recovery_jiffies = jiffies - msecs_to_jiffies(2000);
 #endif
 
-	bTouchIsAwake = 1;
+	WRITE_ONCE(bTouchIsAwake, 1);
 #if NVT_TOUCH_DIFF_CHECK
 	if (READ_ONCE(game_mode_boost))
 		nvt_apply_game_mode_boost(true);
 #endif
 	NVT_LOG("end\n");
 
+	nvt_set_page(ts->mmap->EVENT_BUF_ADDR);
 	nvt_irq_enable(true);
 
-#ifdef CONFIG_PM
+#if defined(CONFIG_PM) && WAKEUP_GESTURE
 	ts->dev_pm_suspend = false;
 	init_completion(&ts->dev_pm_suspend_completion);
 #endif
@@ -2867,15 +2905,25 @@ static int32_t nvt_ts_probe(struct spi_device *client)
 	return 0;
 
 #if defined(CONFIG_FB)
-err_create_nvt_ts_workqueue_failed:
-	if (ts->workqueue)
-		destroy_workqueue(ts->workqueue);
+err_after_fb_notif_failed:
 	if (fb_unregister_client(&ts->fb_notif))
 		NVT_ERR("Error occurred while unregistering fb_notifier.\n");
 err_register_fb_notif_failed:
+err_create_nvt_ts_workqueue_failed:
+	if (ts->workqueue) {
+		destroy_workqueue(ts->workqueue);
+		ts->workqueue = NULL;
+	}
 #elif defined(CONFIG_HAS_EARLYSUSPEND)
+err_after_fb_notif_failed:
 	unregister_early_suspend(&ts->early_suspend);
+err_register_fb_notif_failed:
+err_create_nvt_ts_workqueue_failed:
 err_register_early_suspend_failed:
+#else
+err_after_fb_notif_failed:
+err_register_fb_notif_failed:
+err_create_nvt_ts_workqueue_failed:
 #endif
 #if LCT_TP_WORK_EN
 err_init_lct_tp_work_failed:
@@ -2902,6 +2950,9 @@ err_extra_proc_init_failed:
 #if NVT_TOUCH_PROC
 nvt_flash_proc_deinit();
 err_flash_proc_init_failed:
+#endif
+#if NVT_TOUCH_ESD_PROTECT
+err_create_nvt_esd_check_wq_failed:
 #endif
 #if NVT_TOUCH_DIFF_CHECK
 	if (nvt_dm_test_kobj) {
@@ -2930,7 +2981,6 @@ err_flash_proc_init_failed:
 		destroy_workqueue(nvt_esd_check_wq);
 		nvt_esd_check_wq = NULL;
 	}
-err_create_nvt_esd_check_wq_failed:
 #endif
 #if BOOT_UPDATE_FIRMWARE
 	if (nvt_fwu_wq) {
@@ -2951,7 +3001,9 @@ err_create_nvt_fwu_wq_failed:
 
 #if WAKEUP_GESTURE
 	device_init_wakeup(&ts->input_dev->dev, 0);
+	cancel_work_sync(&nvt_gesture_work);
 #endif
+	cancel_delayed_work_sync(&nvt_irq_retry_work);
 	free_irq(client->irq, ts);
 err_int_request_failed:
 	input_unregister_device(ts->input_dev);
@@ -3001,11 +3053,28 @@ static int32_t nvt_ts_remove(struct spi_device *client)
 {
 	NVT_LOG("Removing driver...\n");
 
+	nvt_irq_enable(false);
+#if WAKEUP_GESTURE
+	cancel_work_sync(&nvt_gesture_work);
+#endif
+#if NVT_USB_PLUGIN
+	WRITE_ONCE(g_touchscreen_usb_pulgin.event_callback, NULL);
+	smp_mb();
+	WRITE_ONCE(g_touchscreen_usb_pulgin.valid, false);
+	cancel_work_sync(&nvt_usb_plugin_work);
+#endif
+	cancel_delayed_work_sync(&nvt_irq_retry_work);
+	free_irq(client->irq, ts);
+	pm_runtime_disable(&client->dev);
+
 #if defined(CONFIG_FB)
-	if (ts->workqueue)
-		destroy_workqueue(ts->workqueue);
 	if (fb_unregister_client(&ts->fb_notif))
 		NVT_ERR("Error occurred while unregistering fb_notifier.\n");
+	if (ts->workqueue) {
+		cancel_work_sync(&ts->resume_work);
+		destroy_workqueue(ts->workqueue);
+		ts->workqueue = NULL;
+	}
 #elif defined(CONFIG_HAS_EARLYSUSPEND)
 	unregister_early_suspend(&ts->early_suspend);
 #endif
@@ -3083,9 +3152,6 @@ static int32_t nvt_ts_remove(struct spi_device *client)
 	}
 #endif
 
-	nvt_irq_enable(false);
-	free_irq(client->irq, ts);
-
 	mutex_destroy(&ts->xbuf_lock);
 	mutex_destroy(&ts->lock);
 
@@ -3121,12 +3187,25 @@ static void nvt_ts_shutdown(struct spi_device *client)
 	NVT_LOG("Shutdown driver...\n");
 
 	nvt_irq_enable(false);
+#if WAKEUP_GESTURE
+	cancel_work_sync(&nvt_gesture_work);
+#endif
+#if NVT_USB_PLUGIN
+	WRITE_ONCE(g_touchscreen_usb_pulgin.event_callback, NULL);
+	smp_mb();
+	WRITE_ONCE(g_touchscreen_usb_pulgin.valid, false);
+	cancel_work_sync(&nvt_usb_plugin_work);
+#endif
+	cancel_delayed_work_sync(&nvt_irq_retry_work);
 
 #if defined(CONFIG_FB)
-	if (ts->workqueue)
-		destroy_workqueue(ts->workqueue);
 	if (fb_unregister_client(&ts->fb_notif))
 		NVT_ERR("Error occurred while unregistering fb_notifier.\n");
+	if (ts->workqueue) {
+		cancel_work_sync(&ts->resume_work);
+		destroy_workqueue(ts->workqueue);
+		ts->workqueue = NULL;
+	}
 #elif defined(CONFIG_HAS_EARLYSUSPEND)
 	unregister_early_suspend(&ts->early_suspend);
 #endif
@@ -3209,12 +3288,16 @@ Description:
 return:
 	Executive outcomes. 0---succeed.
 *******************************************************/
+static DEFINE_MUTEX(nvt_pm_lock);
+
 static int32_t nvt_ts_suspend(struct device *dev)
 {
 	uint8_t buf[4] = {0};
 
-	if (!bTouchIsAwake) {
+	mutex_lock(&nvt_pm_lock);
+	if (!READ_ONCE(bTouchIsAwake)) {
 		NVT_LOG("Touch is already suspend\n");
+		mutex_unlock(&nvt_pm_lock);
 		return 0;
 	}
 	/* For 1.8v no electricity */
@@ -3238,7 +3321,7 @@ static int32_t nvt_ts_suspend(struct device *dev)
 #endif
 
 	mutex_lock(&ts->lock);
-	bTouchIsAwake = 0;
+	WRITE_ONCE(bTouchIsAwake, 0);
 #if NVT_USB_PLUGIN
 	WRITE_ONCE(last_nvt_usb_state, -1);
 #endif
@@ -3287,15 +3370,15 @@ static int32_t nvt_ts_suspend(struct device *dev)
 	CTP_SPI_WRITE(ts->client, buf, 2);
 #endif // WAKEUP_GESTURE
 
-	mutex_unlock(&ts->lock);
-
-	/* release all touches and reset active_fingers counter */
 	nvt_release_all_fingers();
+
+	mutex_unlock(&ts->lock);
 
 	msleep(50);
 
 	NVT_LOG("end\n");
 
+	mutex_unlock(&nvt_pm_lock);
 	return 0;
 }
 
@@ -3310,8 +3393,10 @@ static int32_t nvt_ts_resume(struct device *dev)
 {
 	int32_t ret = 0;
 
-	if (bTouchIsAwake) {
+	mutex_lock(&nvt_pm_lock);
+	if (READ_ONCE(bTouchIsAwake)) {
 		NVT_LOG("Touch is already resume\n");
+		mutex_unlock(&nvt_pm_lock);
 		return 0;
 	}
 
@@ -3319,25 +3404,39 @@ static int32_t nvt_ts_resume(struct device *dev)
 
 	NVT_LOG("start\n");
 
-	/* For 1.8v no electricity */
-/*
+#if WAKEUP_GESTURE
+	if (ts->is_gesture_mode)
+		disable_irq_wake(ts->client->irq);
+	if (ts->delay_gesture) {
+		ts->delay_gesture = false;
+		ts->is_gesture_mode = ts->delay_gesture_state;
 #if defined(CONFIG_TOUCHSCREEN_COMMON)
-	if(!tpd_gesture_flag)
-		tpd_spi_cs_gpio_output(1);
+		tpd_gesture_flag = ts->is_gesture_mode;
 #endif
-*/
+		if (ts->is_gesture_mode)
+			(void)nvt_ts_enable_regulator(true);
+	}
+#endif
+
 	// please make sure display reset(RESX) sequence and mipi dsi cmds sent before this
 #if NVT_TOUCH_SUPPORT_HW_RST
 	gpio_set_value(ts->reset_gpio, 1);
 #endif
 	ret = nvt_update_firmware(ts->boot_update_firmware_name);
 	if (ret) {
-		NVT_ERR("download firmware failed (%d), abort resume\n", ret);
-		mutex_unlock(&ts->lock);
-		return ret;
+		NVT_ERR("download firmware failed (%d), continuing with async recovery\n", ret);
+#if NVT_TOUCH_WDT_RECOVERY
+		if (nvt_wdt_recovery_wq && !atomic_xchg(&wdt_recovery_pending, 1))
+			queue_work(nvt_wdt_recovery_wq, &nvt_wdt_recovery_work);
+#endif
+	} else if (nvt_check_fw_reset_state(RESET_STATE_REK)) {
+		NVT_LOG("firmware reset state REK check timed out, scheduling recovery\n");
+#if NVT_TOUCH_WDT_RECOVERY
+		if (nvt_wdt_recovery_wq && !atomic_xchg(&wdt_recovery_pending, 1))
+			queue_work(nvt_wdt_recovery_wq, &nvt_wdt_recovery_work);
+#endif
 	}
-	if (nvt_check_fw_reset_state(RESET_STATE_REK))
-		NVT_LOG("firmware reset state REK check timed out, continuing resume\n");
+	nvt_set_page(ts->mmap->EVENT_BUF_ADDR);
 
 #if WAKEUP_GESTURE
 	if (!ts->is_gesture_mode) {
@@ -3362,7 +3461,7 @@ static int32_t nvt_ts_resume(struct device *dev)
 			msecs_to_jiffies(NVT_TOUCH_ESD_CHECK_PERIOD));
 #endif /* #if NVT_TOUCH_ESD_PROTECT */
 
-	bTouchIsAwake = 1;
+	WRITE_ONCE(bTouchIsAwake, 1);
 
 #if NVT_TOUCH_DIFF_CHECK
 	if (READ_ONCE(game_mode_boost))
@@ -3371,13 +3470,6 @@ static int32_t nvt_ts_resume(struct device *dev)
 
 	mutex_unlock(&ts->lock);
 
-#if WAKEUP_GESTURE
-	if (ts->delay_gesture) {
-		lct_nvt_tp_gesture_callback(!ts->is_gesture_mode);
-		ts->delay_gesture = false;
-	}
-#endif
-
 #if LCT_TP_WORK_EN
 	if (!get_lct_tp_work_status())
 		nvt_irq_enable(false);
@@ -3385,20 +3477,23 @@ static int32_t nvt_ts_resume(struct device *dev)
 
 //2019.12.06 longcheer taocheng add for charger mode
 #if NVT_USB_PLUGIN
-	if (g_touchscreen_usb_pulgin.valid && g_touchscreen_usb_pulgin.usb_plugged_in)
+	if (g_touchscreen_usb_pulgin.valid && g_touchscreen_usb_pulgin.usb_plugged_in &&
+	    g_touchscreen_usb_pulgin.event_callback)
 		g_touchscreen_usb_pulgin.event_callback();
 #endif
 
 	NVT_LOG("end\n");
 
+	mutex_unlock(&nvt_pm_lock);
 	return 0;
 }
 
 #if WAKEUP_GESTURE
 int lct_nvt_tp_gesture_callback(bool flag)
 {
-	if (!bTouchIsAwake) {
+	if (!READ_ONCE(bTouchIsAwake)) {
 		ts->delay_gesture = true;
+		ts->delay_gesture_state = flag;
 		NVT_LOG("The gesture mode will be %s the next time you wakes up.\n", flag?"enabled":"disbaled");
 		return 0;
 	}
@@ -3412,8 +3507,6 @@ int lct_nvt_tp_gesture_callback(bool flag)
 		NVT_LOG("enable gesture mode\n");
 	} else {
 		ts->is_gesture_mode = false;
-		if(nvt_ts_enable_regulator(false) < 0)
-			NVT_ERR("Failed to disable regulator\n");
 #if defined(CONFIG_TOUCHSCREEN_COMMON)
 			tpd_gesture_flag = false;
 #endif
@@ -3430,10 +3523,14 @@ static void nvt_ts_resume_work(struct work_struct *work)
 }
 void esd_resume(int flag)
 {
-	if(flag == 1)
-		queue_work(ts->workqueue, &ts->resume_work);
-	else
+	if (!ts)
+		return;
+	if(flag == 1) {
+		if (ts->workqueue)
+			queue_work(ts->workqueue, &ts->resume_work);
+	} else {
 		nvt_ts_suspend(&ts->client->dev);
+	}
 }
 static int nvt_fb_notifier_callback(struct notifier_block *self, unsigned long event, void *data)
 {
@@ -3485,7 +3582,7 @@ static void nvt_ts_late_resume(struct early_suspend *h)
 }
 #endif
 
-#ifdef CONFIG_PM
+#if defined(CONFIG_PM) && WAKEUP_GESTURE
 static int nvt_pm_suspend(struct device *dev)
 {
 	struct nvt_ts_data *ts_data = dev_get_drvdata(dev);
@@ -3539,7 +3636,7 @@ static struct spi_driver nvt_spi_driver = {
 	.id_table	= nvt_ts_id,
 	.driver = {
 		.name	= NVT_SPI_NAME,
-#ifdef CONFIG_PM
+#if defined(CONFIG_PM) && WAKEUP_GESTURE
 		.pm = &nvt_dev_pm_ops,
 #endif
 #ifdef CONFIG_OF

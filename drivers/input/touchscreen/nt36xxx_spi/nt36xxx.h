@@ -20,6 +20,8 @@
 #define		_LINUX_NVT_TOUCH_H
 
 #include <linux/delay.h>
+#include <linux/atomic.h>
+#include <linux/string.h>
 #include <linux/input.h>
 #include <linux/of.h>
 #include <linux/spi/spi.h>
@@ -193,9 +195,10 @@ struct nvt_ts_data {
 	uint8_t rbuf[1025];
 	uint8_t *xbuf;
 	struct mutex xbuf_lock;
-	bool irq_enabled;
+	atomic_t irq_enabled;
 #if WAKEUP_GESTURE
 	bool delay_gesture;
+	bool delay_gesture_state;
 	bool is_gesture_mode;
 #ifdef CONFIG_PM
 	bool dev_pm_suspend;
