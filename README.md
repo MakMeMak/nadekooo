@@ -15,54 +15,28 @@ Custom Linux 4.19 (non-GKI) kernel for the Xiaomi blossom family (MT6762 / MT676
 ## Features
 
 - Linux 4.19.325 with CIP patches (`-cip138-st22`)
-- Built with Clang ThinLTO (Neutron Clang in CI)
+- Clang ThinLTO build (Neutron Clang in CI)
 - Simple LMK
 - eBPF with JIT
-- schedutil as the default CPU governor
-- ZRAM with writeback, zstd support
+- schedutil CPU governor
+- ZRAM with writeback and zstd
 - F2FS, EROFS, OverlayFS, exFAT, NTFS (read/write)
-- Overclocked MT6765 CPU DVFS tables (baked into source)
-- Camera ISP / camera3 timestamp queue fixes
-- nt36xxx touchscreen fixes and enhancements
-- IncFS and audit lifetime/stability fixes
-
-## CPU overclock
-
-CPU overclock is baked into the source tables (`mtk_cpufreq_opp_table.h` and
-`mtk_cpufreq_opp_pv_table.h`), so every build uses the same OC values. There is
-no runtime OC patch step.
-
-- **L cluster:** 950 MHz minimum, up to 2501 MHz at 1.200 V
-- **LL cluster:** 500 MHz minimum, up to 2000 MHz
-- **CCI:** 300 MHz minimum, up to 1101 MHz (varies per speed bin)
+- MT6765 CPU overclock baked into the DVFS tables:
+  L cluster 950–2501 MHz at up to 1.200 V, LL cluster 500–2000 MHz,
+  CCI 300–1101 MHz
 
 ## Root and SUSFS
 
 The **NadekoSU** variant integrates [NadekoSU](https://github.com/dre698/NadekoSU)
-at build time and applies the in-kernel SUSFS v2.4.0 patch
-(`.github/scripts/susfs_patch_to_4.19.patch` via `.github/scripts/susfs_setup.sh`).
+and in-kernel SUSFS v2.4.0.
 
-SUSFS hiding features:
-
-- `sus_path` hiding (add, loop re-apply, per-app allow list filter)
-- `sus_mount` mount hiding (mount ID and anonymous device spoofing, per-boot
-  randomized ID bases, cleanup when storage is decrypted)
-- `sus_kstat` stat/statx spoofing (inode, device, size, timestamps, blocks,
-  mount ID, statfs)
-- `open_redirect` and `sus_map` hiding
-- `spoof_uname` and fake `/proc/cmdline` / `/proc/version` / utsname sysctls
-- AVC log spoofing for the KernelSU domain (source and target contexts)
-- `priority_uid_filter` and symbol hiding in `/proc/kallsyms`
-
-SUSFS hardening included in the in-kernel patch:
-
-- fsnotify mark destructor and correct watcher reference/teardown handling for
-  the sdcard monitor
-- NUL-termination and length validation on all user path inputs
-- bounded, duplicate-free hidden path and kstat lists
-- single-pass `packages.list` parsing for UID filters
-- optional SUSFS logging (off by default, hot-path logs rate limited)
-- statx result mask cleanup and correct `readlink()` length on redirected links
+- `sus_path` hiding (add, loop, per-app allow list)
+- `sus_mount` mount hiding (mount ID and device ID spoofing)
+- `sus_kstat` stat/statx spoofing
+- `open_redirect` and `sus_map`
+- `spoof_uname`, fake `/proc/cmdline`, `/proc/version`
+- AVC log spoofing
+- `priority_uid_filter`, kallsyms symbol hiding
 
 ## Variants
 
@@ -90,13 +64,6 @@ Builds run on GitHub Actions:
    or **Build Nadeko Kernel Vanilla** (no root / no SUSFS, OC baked in).
 3. The finished zip is delivered to Telegram; the run keeps the build log.
 4. Optional input `thread_id` selects the Telegram topic for build messages.
-
-## Notes
-
-- `Documentation/filesystems/angelica-stability.md` documents the IncFS and
-  audit lifetime audit for the Redmi 9C (angelica) kernel.
-- The SUSFS patch is applied during CI; build scripts and patch live in
-  `.github/scripts/`.
 
 ## Credits
 
