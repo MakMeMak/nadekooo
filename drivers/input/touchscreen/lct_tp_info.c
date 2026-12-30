@@ -84,9 +84,9 @@ int init_lct_tp_info(char *tp_info_buf, char *tp_lockdown_info_buf)
 	}
 
 	if (NULL != tp_info_buf)
-		strcpy(lct_tp_p->tp_info_buf, tp_info_buf);
+		strscpy(lct_tp_p->tp_info_buf, tp_info_buf, sizeof(lct_tp_p->tp_info_buf));
 	if (NULL != tp_lockdown_info_buf)
-		strcpy(lct_tp_p->tp_lockdown_info_buf, tp_lockdown_info_buf);
+		strscpy(lct_tp_p->tp_lockdown_info_buf, tp_lockdown_info_buf, sizeof(lct_tp_p->tp_lockdown_info_buf));
 
 	lct_tp_p->proc_entry_tp_info = proc_create_data(TP_INFO_NAME, 0444, NULL, &lct_proc_tp_info_fops, NULL);
 	if (IS_ERR_OR_NULL(lct_tp_p->proc_entry_tp_info)) {
@@ -107,6 +107,7 @@ err_tp_lockdown:
 	remove_proc_entry(TP_INFO_NAME, NULL);
 err_tp_info:
 	kfree(lct_tp_p);
+	lct_tp_p = NULL;
 	return -1;
 }
 EXPORT_SYMBOL(init_lct_tp_info);
@@ -131,20 +132,20 @@ void uninit_lct_tp_info(void)
 	}
 
 	kfree(lct_tp_p);
+	lct_tp_p = NULL;
 	TP_LOGW("done\n");
 }
 EXPORT_SYMBOL(uninit_lct_tp_info);
 
 void update_lct_tp_info(char *tp_info_buf, char *tp_lockdown_info_buf)
 {
-	if (NULL != tp_info_buf) {
-		memset(lct_tp_p->tp_info_buf, 0, sizeof(lct_tp_p->tp_info_buf));
-		strcpy(lct_tp_p->tp_info_buf, tp_info_buf);
-	}
-	if (NULL != tp_lockdown_info_buf) {
-		memset(lct_tp_p->tp_lockdown_info_buf, 0, sizeof(lct_tp_p->tp_lockdown_info_buf));
-		strcpy(lct_tp_p->tp_lockdown_info_buf, tp_lockdown_info_buf);
-	}
+	if (IS_ERR_OR_NULL(lct_tp_p))
+		return;
+
+	if (NULL != tp_info_buf)
+		strscpy(lct_tp_p->tp_info_buf, tp_info_buf, sizeof(lct_tp_p->tp_info_buf));
+	if (NULL != tp_lockdown_info_buf)
+		strscpy(lct_tp_p->tp_lockdown_info_buf, tp_lockdown_info_buf, sizeof(lct_tp_p->tp_lockdown_info_buf));
 	return;
 }
 EXPORT_SYMBOL(update_lct_tp_info);

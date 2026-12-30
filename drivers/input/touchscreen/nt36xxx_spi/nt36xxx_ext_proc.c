@@ -166,6 +166,14 @@ int32_t nvt_read_mdata(uint32_t xdata_addr, uint32_t xdata_btn_addr)
 	int32_t data_len = ts->x_num * ts->y_num * 2;
 	int32_t residual_len = (head_addr + dummy_len + data_len) % XDATA_SECTOR_SIZE;
 
+	if (ts->x_num == 0 || ts->y_num == 0 ||
+	    (int32_t)ts->x_num * ts->y_num + TOUCH_KEY_NUM > 1024 ||
+	    dummy_len + data_len + XDATA_SECTOR_SIZE > (int32_t)sizeof(xdata_tmp)) {
+		NVT_ERR("nvt_read_mdata: invalid geometry x=%u y=%u\n",
+			(unsigned int)ts->x_num, (unsigned int)ts->y_num);
+		return -EINVAL;
+	}
+
 	for (i = 0; i < ((dummy_len + data_len) / XDATA_SECTOR_SIZE); i++) {
 		for (j = 0; j < (XDATA_SECTOR_SIZE / SPI_TANSFER_LENGTH); j++) {
 			ret = nvt_set_page(head_addr + (XDATA_SECTOR_SIZE * i) + (SPI_TANSFER_LENGTH * j));
@@ -643,6 +651,14 @@ void nvt_read_diff_mdata(uint32_t xdata_addr, uint32_t xdata_btn_addr)
 	dummy_len = xdata_addr - head_addr;
 	data_len = ts->x_num * ts->y_num * 2;
 	residual_len = (head_addr + dummy_len + data_len) % XDATA_SECTOR_SIZE;
+
+	if (ts->x_num == 0 || ts->y_num == 0 ||
+	    (int32_t)ts->x_num * ts->y_num + TOUCH_KEY_NUM > 1024 ||
+	    dummy_len + data_len + XDATA_SECTOR_SIZE > (int32_t)sizeof(xdata_tmp)) {
+		NVT_ERR("nvt_read_diff_mdata: invalid geometry x=%u y=%u\n",
+			(unsigned int)ts->x_num, (unsigned int)ts->y_num);
+		return;
+	}
 
 	//printk("head_addr=0x%05X, dummy_len=0x%05X, data_len=0x%05X, residual_len=0x%05X\n", head_addr, dummy_len, data_len, residual_len);
 

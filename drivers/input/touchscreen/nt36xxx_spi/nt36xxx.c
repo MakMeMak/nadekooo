@@ -308,7 +308,7 @@ int32_t CTP_SPI_READ(struct spi_device *client, uint8_t *buf, uint16_t len)
 	int32_t ret = -1;
 	int32_t retries = 0;
 
-	if (unlikely(!buf || len == 0 || len > NVT_TRANSFER_LEN + 1))
+	if (unlikely(!buf || len == 0 || len > sizeof(ts->rbuf) - DUMMY_BYTES))
 		return -EINVAL;
 
 	mutex_lock(&ts->xbuf_lock);
@@ -340,7 +340,7 @@ static int32_t nvt_ts_read_touch_packet(struct spi_device *client, uint8_t *buf,
 	int retry;
 	int32_t ret = -EIO;
 
-	if (unlikely(!buf || len == 0 || len > NVT_TRANSFER_LEN + 1))
+	if (unlikely(!buf || len == 0 || len > sizeof(ts->rbuf) - DUMMY_BYTES))
 		return -EINVAL;
 
 	mutex_lock(&ts->xbuf_lock);
@@ -887,6 +887,7 @@ static ssize_t nvt_flash_read(struct file *file, char __user *buff, size_t count
 	int32_t ret = 0;
 	int32_t retries = 0;
 	int8_t spi_wr = 0;
+	int32_t len = 0;
 	uint8_t *buf;
 
 	if ((count > NVT_TRANSFER_LEN + 3) || (count < 3)) {
@@ -927,7 +928,13 @@ static ssize_t nvt_flash_read(struct file *file, char __user *buff, size_t count
 #endif /* #if NVT_TOUCH_ESD_PROTECT */
 
 	spi_wr = str[0] >> 7;
-	memcpy(buf, str+2, ((str[0] & 0x7F) << 8) | str[1]);
+	len = ((str[0] & 0x7F) << 8) | str[1];
+	if (len == 0 || len > NVT_TRANSFER_LEN || (size_t)len + 2 > count) {
+		NVT_ERR("invalid transfer len: %d (count=%zu)\n", len, count);
+		ret = -EINVAL;
+		goto out;
+	}
+	memcpy(buf, str+2, len);
 
 	if (spi_wr == NVTWRITE) {	//SPI write
 		while (retries < 20) {

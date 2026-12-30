@@ -77,6 +77,11 @@ static ssize_t tp_selftest_proc_write(struct file *file, const char __user *buf,
 {
 	char tmp_data[64] = {0};
 
+	if (size >= sizeof(tmp_data)) {
+		TP_LOGE("invalid size %zu\n", size);
+		return -EINVAL;
+	}
+
 	if(copy_from_user(tmp_data, buf, size)) {
 		TP_LOGE("copy_from_user() fail.\n");
 		return -EFAULT;
@@ -192,7 +197,7 @@ static const struct file_operations tp_selftest_proc_fops = {
 
 static int __init tp_selftest_init(void)
 {
-	tp_selftest_proc = proc_create_data(TP_SELF_TEST_PROC_FILE, 0666, NULL, &tp_selftest_proc_fops, NULL);
+	tp_selftest_proc = proc_create_data(TP_SELF_TEST_PROC_FILE, 0644, NULL, &tp_selftest_proc_fops, NULL);
 	if (IS_ERR_OR_NULL(tp_selftest_proc)) {
 		TP_LOGW("create /proc/%s failed\n", TP_SELF_TEST_PROC_FILE);
 		return -1;

@@ -90,6 +90,7 @@ int init_lct_tp_grip_area(set_screen_angle_callback set_fun, get_screen_angle_ca
 	if (IS_ERR_OR_NULL(lct_tp_p->proc_entry_tp_grip_area)) {
 		TP_LOGE("add /proc/%s error\n", TP_GRIP_AREA_NAME);
 		kfree(lct_tp_p);
+		lct_tp_p = NULL;
 		return -1;
 	}
 	TP_LOGW("/proc/%s is okay!\n", TP_GRIP_AREA_NAME);
@@ -112,6 +113,7 @@ void uninit_lct_tp_grip_area(void)
 	}
 
 	kfree(lct_tp_p);
+	lct_tp_p = NULL;
 }
 EXPORT_SYMBOL(uninit_lct_tp_grip_area);
 

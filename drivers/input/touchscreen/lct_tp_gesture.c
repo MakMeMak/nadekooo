@@ -87,6 +87,7 @@ int init_lct_tp_gesture(tp_gesture_cb_t callback)
 
 	if (lct_creat_proc_tp_entry() < 0) {
 		kfree(lct_tp_p);
+		lct_tp_p = NULL;
 		return -1;
 	}
 
@@ -105,6 +106,7 @@ void uninit_lct_tp_gesture(void)
 		TP_LOGW("remove /proc/%s\n", TP_GESTURE_NAME);
 	}
 	kfree(lct_tp_p);
+	lct_tp_p = NULL;
 	return;
 }
 EXPORT_SYMBOL(uninit_lct_tp_gesture);
