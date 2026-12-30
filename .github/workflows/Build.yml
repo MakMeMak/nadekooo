@@ -484,7 +484,6 @@ jobs:
           fi
           COMPILER_VER=$(printf '%s' "$COMPILER_VER" | esc)
 
-          RUN_URL="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
           TITLE="NadekoSU ${KSU_TAG#-nsu}"
           FEATURES=$(printf '%s' "${VARIANT_TAGS#-}" | sed 's/-/ + /g')
           COMMIT_MSG=$(git log -1 --format='%s' 2>/dev/null | cut -c1-70 || true)
@@ -495,8 +494,7 @@ jobs:
             THREAD_ARG=(-F "message_thread_id=${THREAD_ID}")
           fi
 
-          FOOTER="<b>Commit:</b> <code>${GITHUB_SHA:0:9}</code> ${COMMIT_MSG}"$'\n'
-          FOOTER+="<a href=\"${RUN_URL}\">Workflow run</a>"
+          FOOTER="<b>Commit:</b> <code>${GITHUB_SHA:0:9}</code> ${COMMIT_MSG}"
 
           if [ "$JOB_STATUS" = "success" ]; then
             B_MIN=$(( ${B_TIME:-0} / 60 ))
@@ -523,6 +521,20 @@ jobs:
               -F parse_mode=HTML \
               "https://api.telegram.org/bot${BOT_TOKEN}/sendDocument" > /dev/null
             bash .github/scripts/tg.sh --delete
+          elif [ "$JOB_STATUS" = "cancelled" ]; then
+            CAPTION="⏹ <b>Nadeko Kernel</b> — build cancelled"$'\n\n'
+            if [ -n "$FEATURES" ]; then
+              CAPTION+="📦 <b>Variant:</b> ${FEATURES}"$'\n'
+            fi
+            if [ -n "${KSU_TAG:-}" ]; then
+              CAPTION+="🧩 <b>NadekoSU:</b> ${KSU_TAG#-nsu}"$'\n'
+            fi
+            CAPTION+=$'\n'"${FOOTER}"
+            curl -s -F "chat_id=${GROUP_CHAT_ID}" "${THREAD_ARG[@]}" \
+              --form-string "text=${CAPTION}" \
+              -F parse_mode=HTML \
+              "https://api.telegram.org/bot${BOT_TOKEN}/sendMessage" > /dev/null
+            bash .github/scripts/tg.sh --delete
           else
             bash .github/scripts/tg.sh "$(printf '❌ <b>Nadeko Kernel</b> — build failed\n\n📦 <b>Variant:</b> %s\n🧩 <b>NadekoSU:</b> %s\n\n⏳ <i>Posting the build log and error…</i>' \
               "${FEATURES}" "${KSU_TAG#-nsu}")"
@@ -530,8 +542,10 @@ jobs:
             if [ -n "$FEATURES" ]; then
               CAPTION+="📦 <b>Variant:</b> ${FEATURES}"$'\n'
             fi
-            CAPTION+="🧩 <b>NadekoSU:</b> ${KSU_TAG#-nsu}"$'\n\n'
-            CAPTION+="${FOOTER}"
+            if [ -n "${KSU_TAG:-}" ]; then
+              CAPTION+="🧩 <b>NadekoSU:</b> ${KSU_TAG#-nsu}"$'\n'
+            fi
+            CAPTION+=$'\n'"${FOOTER}"
             ERR_RAW=""
             if [ -f build.log ]; then
               ERR_RAW=$(grep -aE "error:|Error [0-9]+|undefined reference|fatal error|FAILED|rejected|No such file|No rule to make" build.log | head -10 || true)
