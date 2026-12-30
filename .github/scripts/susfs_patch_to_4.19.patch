@@ -825,7 +825,7 @@ diff --git a/fs/namespace.c b/fs/namespace.c
  	new = copy_tree(old, old->mnt.mnt_root, copy_flags);
  	if (IS_ERR(new)) {
  		namespace_unlock();
-@@ -3658,3 +3863,43 @@
+@@ -3658,3 +3863,45 @@
  	.install	= mntns_install,
  	.owner		= mntns_owner,
  };
@@ -861,6 +861,8 @@ diff --git a/fs/namespace.c b/fs/namespace.c
 +	mntget(&mnt->mnt);
 +	if (!mnt->mnt.mnt_root || IS_ERR(mnt->mnt.mnt_root)) {
 +		mntput(&mnt->mnt);
++		mntget(vfsmnt);
++		dget(vfsmnt->mnt_root);
 +		unlock_mount_hash();
 +		return vfsmnt;
 +	}
@@ -2209,7 +2211,7 @@ diff --git a/fs/super.c b/fs/super.c
 diff --git a/fs/susfs.c b/fs/susfs.c
 --- a/fs/susfs.c
 +++ b/fs/susfs.c
-@@ -0,0 +1,2645 @@
+@@ -0,0 +1,2675 @@
 +#include <linux/version.h>
 +#include <linux/cred.h>
 +#include <linux/fs.h>
@@ -2299,6 +2301,7 @@ diff --git a/fs/susfs.c b/fs/susfs.c
 +
 +struct st_susfs_sus_type_hlist {
 +	struct hlist_node                       node;
++	u32                                     type_value;
 +};
 +
 +int susfs_add_sus_type(const char *secctx, u32 type_value) {
@@ -2308,6 +2311,8 @@ diff --git a/fs/susfs.c b/fs/susfs.c
 +
 +	mutex_lock(&susfs_mutex_lock_sus_type);
 +	hash_for_each_possible_safe(SUS_TYPE_HLIST, tmp_entry, tmp_hlist_node, node, type_value) {
++		if (tmp_entry->type_value != type_value)
++			continue;
 +		SUSFS_LOGE("secctx '%s', type_value '%u', was added before already\n",
 +			secctx, type_value);
 +		err = -EINVAL;
@@ -2320,6 +2325,7 @@ diff --git a/fs/susfs.c b/fs/susfs.c
 +		goto unlock;
 +	}
 +
++	new_entry->type_value = type_value;
 +	hash_add_rcu(SUS_TYPE_HLIST, &new_entry->node, type_value);
 +	SUSFS_LOGI_RL("secctx '%s', type '%u', has been added to SUS_TYPE_HLIST\n",
 +					secctx, type_value);
@@ -2332,7 +2338,8 @@ diff --git a/fs/susfs.c b/fs/susfs.c
 +	struct st_susfs_sus_type_hlist *entry = NULL;
 +
 +	hash_for_each_possible_rcu(SUS_TYPE_HLIST, entry, node, type_value) {
-+		return true;
++		if (entry->type_value == type_value)
++			return true;
 +	}
 +	return false;
 +}
@@ -2488,6 +2495,13 @@ diff --git a/fs/susfs.c b/fs/susfs.c
 +		goto out_copy_to_user;
 +	}
 +
++	if (!memchr(info.target_pathname, '\0', sizeof(info.target_pathname)) ||
++	    info.target_pathname[0] == '\0') {
++		SUSFS_LOGE("target_pathname is empty or not null-terminated\n");
++		info.err = -EINVAL;
++		goto out_copy_to_user;
++	}
++
 +	info.err = kern_path(info.target_pathname, LOOKUP_FOLLOW, &path);
 +	if (info.err) {
 +		SUSFS_LOGE("failed opening file '%s'\n", info.target_pathname);
@@ -2538,8 +2552,9 @@ diff --git a/fs/susfs.c b/fs/susfs.c
 +		goto out_copy_to_user;
 +	}
 +
-+	if (*info.target_pathname == '\0') {
-+		SUSFS_LOGE("target_pathname cannot be empty\n");
++	if (!memchr(info.target_pathname, '\0', sizeof(info.target_pathname)) ||
++	    *info.target_pathname == '\0') {
++		SUSFS_LOGE("target_pathname is empty or not null-terminated\n");
 +		info.err = -EINVAL;
 +		goto out_copy_to_user;
 +	}
@@ -2549,8 +2564,8 @@ diff --git a/fs/susfs.c b/fs/susfs.c
 +		info.err = -ENOMEM;
 +		goto out_copy_to_user;
 +	}
-+	strscpy(new_list->info.target_pathname, info.target_pathname, SUSFS_MAX_LEN_PATHNAME - 1);
-+	strscpy(new_list->target_pathname, info.target_pathname, SUSFS_MAX_LEN_PATHNAME - 1);
++	strscpy(new_list->info.target_pathname, info.target_pathname, SUSFS_MAX_LEN_PATHNAME);
++	strscpy(new_list->target_pathname, info.target_pathname, SUSFS_MAX_LEN_PATHNAME);
 +	INIT_LIST_HEAD(&new_list->list);
 +	mutex_lock(&susfs_mutex_lock_sus_path);
 +	list_add_tail_rcu(&new_list->list, &LH_SUS_PATH_LOOP);
@@ -3207,7 +3222,8 @@ diff --git a/fs/susfs.c b/fs/susfs.c
 +		goto out_copy_to_user;
 +	}
 +
-+	if (*info.target_pathname == '\0') {
++	if (!memchr(info.target_pathname, '\0', sizeof(info.target_pathname)) ||
++	    *info.target_pathname == '\0') {
 +		info.err = -EINVAL;
 +		goto out_copy_to_user;
 +	}
@@ -3319,6 +3335,13 @@ diff --git a/fs/susfs.c b/fs/susfs.c
 +
 +	if (copy_from_user(&info, (struct st_susfs_sus_kstat __user*)*user_info, sizeof(info))) {
 +		info.err = -EFAULT;
++		goto out_copy_to_user;
++	}
++
++	if (!memchr(info.target_pathname, '\0', sizeof(info.target_pathname)) ||
++	    info.target_pathname[0] == '\0') {
++		SUSFS_LOGE("target_pathname is empty or not null-terminated\n");
++		info.err = -EINVAL;
 +		goto out_copy_to_user;
 +	}
 +
@@ -3681,7 +3704,7 @@ diff --git a/fs/susfs.c b/fs/susfs.c
 +	write_seqlock(&susfs_fake_cmdline_or_bootconfig_seqlock);
 +	strscpy(fake_cmdline_or_bootconfig,
 +			info->fake_cmdline_or_bootconfig,
-+			SUSFS_FAKE_CMDLINE_OR_BOOTCONFIG_SIZE - 1);
++			SUSFS_FAKE_CMDLINE_OR_BOOTCONFIG_SIZE);
 +	write_sequnlock(&susfs_fake_cmdline_or_bootconfig_seqlock);
 +
 +	if (!static_key_enabled(&susfs_is_fake_cmdline_or_bootconfig_buffer_set))
@@ -3737,11 +3760,13 @@ diff --git a/fs/susfs.c b/fs/susfs.c
 +		goto out_copy_to_user;
 +	}
 +
-+        if (*info.target_pathname == '\0') {
-+                info.err = -EINVAL;
-+		SUSFS_LOGE("empty target_pathname\n");
-+                goto out_copy_to_user;
-+        }
++	if (!memchr(info.target_pathname, '\0', sizeof(info.target_pathname)) ||
++	    !memchr(info.redirected_pathname, '\0', sizeof(info.redirected_pathname)) ||
++	    *info.target_pathname == '\0' || *info.redirected_pathname == '\0') {
++		info.err = -EINVAL;
++		SUSFS_LOGE("target_pathname or redirected_pathname is empty or not null-terminated\n");
++		goto out_copy_to_user;
++	}
 +
 +	if (info.uid_scheme < UID_NON_APP_PROC || info.uid_scheme > UID_UMOUNTED_PROC) {
 +		info.err = -EINVAL;
@@ -3813,8 +3838,8 @@ diff --git a/fs/susfs.c b/fs/susfs.c
 +	new_entry_redirected->reversed_lookup_only = true;
 +	new_entry_redirected->spoofed_mnt_id = new_entry_target->spoofed_mnt_id;
 +	memcpy(&new_entry_redirected->spoofed_kstatfs, &new_entry_target->spoofed_kstatfs, sizeof(struct kstatfs));
-+	strscpy(new_entry_redirected->info.target_pathname, info.redirected_pathname, SUSFS_MAX_LEN_PATHNAME - 1);
-+	strscpy(new_entry_redirected->info.redirected_pathname, info.target_pathname, SUSFS_MAX_LEN_PATHNAME - 1);
++	strscpy(new_entry_redirected->info.target_pathname, info.redirected_pathname, SUSFS_MAX_LEN_PATHNAME);
++	strscpy(new_entry_redirected->info.redirected_pathname, info.target_pathname, SUSFS_MAX_LEN_PATHNAME);
 +
 +	// check for existing entries, delete it first if so
 +	mutex_lock(&susfs_mutex_lock_open_redirect);
@@ -3971,7 +3996,7 @@ diff --git a/fs/susfs.c b/fs/susfs.c
 +				srcu_read_unlock(&susfs_srcu_open_redirect, srcu_idx);
 +				return -ENAMETOOLONG;
 +			}
-+			strscpy(tmp_buf, entry->info.redirected_pathname, SUSFS_MAX_LEN_PATHNAME - 1);
++			strscpy(tmp_buf, entry->info.redirected_pathname, buflen);
 +			srcu_read_unlock(&susfs_srcu_open_redirect, srcu_idx);
 +			return 0;
 +		}
@@ -4014,6 +4039,13 @@ diff --git a/fs/susfs.c b/fs/susfs.c
 +
 +	if (copy_from_user(&info, (struct st_susfs_sus_map __user*)*user_info, sizeof(info))) {
 +		info.err = -EFAULT;
++		goto out_copy_to_user;
++	}
++
++	if (!memchr(info.target_pathname, '\0', sizeof(info.target_pathname)) ||
++	    info.target_pathname[0] == '\0') {
++		SUSFS_LOGE("target_pathname is empty or not null-terminated\n");
++		info.err = -EINVAL;
 +		goto out_copy_to_user;
 +	}
 +
@@ -4615,7 +4647,7 @@ diff --git a/fs/susfs.c b/fs/susfs.c
 +		goto out_copy_to_user;
 +	}
 +
-+	strscpy(info.susfs_variant, SUSFS_VARIANT, SUSFS_MAX_VARIANT_BUFSIZE-1);
++	strscpy(info.susfs_variant, SUSFS_VARIANT, SUSFS_MAX_VARIANT_BUFSIZE);
 +	info.err = 0;
 +out_copy_to_user:
 +	if (copy_to_user((struct st_susfs_variant __user*)*user_info, &info, sizeof(info))) {
@@ -4633,7 +4665,7 @@ diff --git a/fs/susfs.c b/fs/susfs.c
 +		goto out_copy_to_user;
 +	}
 +
-+	strscpy(info.susfs_version, SUSFS_VERSION, SUSFS_MAX_VERSION_BUFSIZE-1);
++	strscpy(info.susfs_version, SUSFS_VERSION, SUSFS_MAX_VERSION_BUFSIZE);
 +	info.err = 0;
 +out_copy_to_user:
 +	if (copy_to_user((struct st_susfs_version __user*)*user_info, &info, sizeof(info))) {
@@ -5580,7 +5612,7 @@ diff --git a/security/selinux/avc.c b/security/selinux/avc.c
  
  /**
   * avc_dump_query - Display a SID pair and a class in human-readable form.
-@@ -188,6 +193,20 @@
+@@ -188,6 +193,22 @@
  	}
  
  	rc = security_sid_to_context(state, tsid, &scontext, &scontext_len);
@@ -5591,8 +5623,10 @@ diff --git a/security/selinux/avc.c b/security/selinux/avc.c
 +		if (unlikely(tsid == susfs_ksu_sid)) {
 +			if (rc)
 +				audit_log_format(ab, " tsid=%d", susfs_priv_app_sid);
-+			else
++			else {
 +				audit_log_format(ab, " tcontext=%s", "u:r:priv_app:s0:c512,c768");
++				kfree(scontext);
++			}
 +			goto bypass_orig_flow;
 +		}
 +	}
@@ -5601,7 +5635,7 @@ diff --git a/security/selinux/avc.c b/security/selinux/avc.c
  	if (rc)
  		audit_log_format(ab, " tsid=%d", tsid);
  	else {
-@@ -195,6 +214,9 @@
+@@ -195,6 +216,9 @@
  		kfree(scontext);
  	}
  
