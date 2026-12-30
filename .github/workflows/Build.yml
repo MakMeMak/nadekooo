@@ -48,7 +48,6 @@ jobs:
       - name: Resolve build config
         run: |
           {
-            echo "OC=true"
             echo "KERNEL_DEFCONFIG=blossom_defconfig"
             echo "VARIANT_TAGS=-SUSFS-OC"
             echo "KERNEL_STRING=SUSFS + Overclocked Version"
@@ -171,10 +170,6 @@ jobs:
           EOF
           grep KSU_SUSFS "$DEFCONFIG"
 
-      - name: Apply OC patch
-        if: env.OC == 'true'
-        run: python3 .github/scripts/oc_patch.py
-
       - name: Set CONFIG_LOCALVERSION
         run: |
           DEFCONFIG="arch/${KERNEL_ARCH}/configs/${KERNEL_DEFCONFIG}"
@@ -211,7 +206,7 @@ jobs:
             ${LLVM_ARGS}"
           make ${MAKE_ARGS} "${KERNEL_DEFCONFIG}"
 
-          echo "Building kernel (compiler=${COMPILER} susfs=true oc=${OC})..."
+          echo "Building kernel (compiler=${COMPILER} susfs=true)..."
           make -j"$(nproc)" ${MAKE_ARGS} 2>&1 | tee build.log
 
           echo "B_TIME=$(($(date +%s) - START_TIME))" >> "$GITHUB_ENV"

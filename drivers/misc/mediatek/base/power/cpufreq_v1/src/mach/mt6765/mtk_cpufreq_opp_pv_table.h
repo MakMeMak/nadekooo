@@ -25,7 +25,7 @@ static unsigned int fyTbl[NR_FREQ * NR_MT_CPU_DVFS][ARRAY_COL_SIZE] = {
 	{ 1218, 25, 2, 1 },
 	{ 1085, 20, 2, 1 },
 	{  979, 16, 2, 1 },
-	{  900, 13, 2, 1 },
+	{  950, 13, 2, 1 },
 
 	{ 1701, 96, 1, 1 },	/* LL */
 	{ 1612, 89, 1, 1 },
@@ -41,8 +41,8 @@ static unsigned int fyTbl[NR_FREQ * NR_MT_CPU_DVFS][ARRAY_COL_SIZE] = {
 	{  745, 30, 4, 1 },
 	{  643, 25, 4, 1 },
 	{  542, 20, 4, 1 },
-	{  460, 16, 4, 2 },
-	{  400, 13, 4, 2 },
+	{  501, 18, 4, 1 },
+	{  500, 13, 4, 1 },
 
 	{ 1051, 96, 2, 1 },	/* CCI */
 	{ 1006, 89, 2, 1 },
@@ -79,7 +79,7 @@ static unsigned int sbTbl[NR_FREQ * NR_MT_CPU_DVFS][ARRAY_COL_SIZE] = {
 	{ 1218, 25, 2, 1 },
 	{ 1085, 20, 2, 1 },
 	{  979, 16, 2, 1 },
-	{  900, 13, 2, 1 },
+	{  950, 13, 2, 1 },
 
 	{ 1901, 96, 1, 1 },	/* LL */
 	{ 1784, 89, 1, 1 },
@@ -95,8 +95,8 @@ static unsigned int sbTbl[NR_FREQ * NR_MT_CPU_DVFS][ARRAY_COL_SIZE] = {
 	{  745, 30, 4, 1 },
 	{  643, 25, 4, 1 },
 	{  542, 20, 4, 1 },
-	{  460, 16, 4, 2 },
-	{  400, 13, 4, 2 },
+	{  501, 18, 4, 1 },
+	{  500, 13, 4, 1 },
 
 	{ 1101, 96, 2, 1 },	/* CCI */
 	{ 1049, 89, 2, 1 },
@@ -133,9 +133,9 @@ static unsigned int c65tTbl[NR_FREQ * NR_MT_CPU_DVFS][ARRAY_COL_SIZE] = {
 	{ 1218, 25, 2, 1 },
 	{ 1085, 20, 2, 1 },
 	{  979, 16, 2, 1 },
-	{  900, 13, 2, 1 },
+	{  950, 13, 2, 1 },
 
-	{ 1800, 96, 1, 1 },	/* LL */
+	{ 2000, 96, 1, 1 },	/* LL */
 	{ 1682, 88, 1, 1 },
 	{ 1579, 81, 1, 1 },
 	{ 1491, 75, 2, 1 },
@@ -150,7 +150,7 @@ static unsigned int c65tTbl[NR_FREQ * NR_MT_CPU_DVFS][ARRAY_COL_SIZE] = {
 	{  643, 25, 4, 1 },
 	{  542, 20, 4, 1 },
 	{  501, 18, 4, 1 },
-	{  400, 13, 4, 2 },
+	{  500, 13, 4, 1 },
 
 	{ 1101, 96, 2, 1 },	/* CCI */
 	{ 1042, 88, 2, 1 },
@@ -172,7 +172,7 @@ static unsigned int c65tTbl[NR_FREQ * NR_MT_CPU_DVFS][ARRAY_COL_SIZE] = {
 
 static unsigned int c65Tbl[NR_FREQ * NR_MT_CPU_DVFS][ARRAY_COL_SIZE] = {
 	/* Freq, Vproc, post_div, clk_div */
-	{ 2401, 96, 1, 1 },	/* L */
+	{ 2501, 109, 1, 1 },	/* L */
 	{ 2215, 88, 1, 1 },
 	{ 2139, 81, 1, 1 },
 	{ 2074, 75, 1, 1 },
@@ -187,9 +187,9 @@ static unsigned int c65Tbl[NR_FREQ * NR_MT_CPU_DVFS][ARRAY_COL_SIZE] = {
 	{ 1218, 25, 2, 1 },
 	{ 1085, 20, 2, 1 },
 	{  979, 16, 2, 1 },
-	{  400, 13, 2, 1 },
+	{  950, 13, 2, 1 },
 
-	{ 1800, 96, 1, 1 },	/* LL */
+	{ 2000, 96, 1, 1 },	/* LL */
 	{ 1682, 88, 1, 1 },
 	{ 1579, 81, 1, 1 },
 	{ 1491, 75, 2, 1 },
@@ -204,7 +204,7 @@ static unsigned int c65Tbl[NR_FREQ * NR_MT_CPU_DVFS][ARRAY_COL_SIZE] = {
 	{  643, 25, 4, 1 },
 	{  542, 20, 4, 1 },
 	{  501, 18, 4, 1 },
-	{  300, 13, 4, 2 },
+	{  500, 13, 4, 1 },
 
 	{ 1051, 96, 2, 1 },	/* CCI */
 	{ 1000, 88, 2, 1 },
@@ -221,12 +221,12 @@ static unsigned int c65Tbl[NR_FREQ * NR_MT_CPU_DVFS][ARRAY_COL_SIZE] = {
 	{  459, 25, 4, 2 },
 	{  392, 20, 4, 2 },
 	{  339, 16, 4, 2 },
-	{  150, 13, 4, 2 },
+	{  300, 13, 4, 2 },
 };
 
 static unsigned int c62Tbl[NR_FREQ * NR_MT_CPU_DVFS][ARRAY_COL_SIZE] = {
 	/* Freq, Vproc, post_div, clk_div */
-	{ 2101, 96, 1, 1 },	/* L */
+	{ 2501, 109, 1, 1 },	/* L */
 	{ 1961, 88, 1, 1 },
 	{ 1927, 81, 1, 1 },
 	{ 1897, 75, 1, 1 },
@@ -241,9 +241,9 @@ static unsigned int c62Tbl[NR_FREQ * NR_MT_CPU_DVFS][ARRAY_COL_SIZE] = {
 	{ 1218, 25, 2, 1 },
 	{ 1085, 20, 2, 1 },
 	{  979, 16, 2, 1 },
-	{  400, 13, 2, 1 },
+	{  950, 13, 2, 1 },
 
-	{ 1500, 96, 2, 1 },	/* LL */
+	{ 1800, 96, 2, 1 },	/* LL */
 	{ 1429, 88, 2, 1 },
 	{ 1367, 81, 2, 1 },
 	{ 1314, 75, 2, 1 },
@@ -258,7 +258,7 @@ static unsigned int c62Tbl[NR_FREQ * NR_MT_CPU_DVFS][ARRAY_COL_SIZE] = {
 	{  643, 25, 4, 1 },
 	{  542, 20, 4, 1 },
 	{  501, 18, 4, 1 },
-	{  300, 13, 4, 2 },
+	{  500, 13, 4, 1 },
 
 	{ 1048, 96, 2, 1 },	/* CCI */
 	{  997, 88, 2, 1 },
@@ -275,12 +275,12 @@ static unsigned int c62Tbl[NR_FREQ * NR_MT_CPU_DVFS][ARRAY_COL_SIZE] = {
 	{  459, 25, 4, 2 },
 	{  392, 20, 4, 2 },
 	{  339, 16, 4, 2 },
-	{  150, 13, 4, 2 },
+	{  300, 13, 4, 2 },
 };
 
 static unsigned int c62lyTbl[NR_FREQ * NR_MT_CPU_DVFS][ARRAY_COL_SIZE] = {
 	/* Freq, Vproc, post_div, clk_div */
-	{ 2101, 96, 1, 1 },	/* L */
+	{ 2501, 109, 1, 1 },	/* L */
 	{ 1961, 90, 1, 1 },
 	{ 1927, 84, 1, 1 },
 	{ 1897, 79, 1, 1 },
@@ -295,9 +295,9 @@ static unsigned int c62lyTbl[NR_FREQ * NR_MT_CPU_DVFS][ARRAY_COL_SIZE] = {
 	{ 1218, 28, 2, 1 },
 	{ 1085, 22, 2, 1 },
 	{  979, 17, 2, 1 },
-	{  400, 13, 2, 1 },
+	{  950, 13, 2, 1 },
 
-	{ 1500, 96, 2, 1 },	/* LL */
+	{ 1800, 96, 2, 1 },	/* LL */
 	{ 1429, 90, 2, 1 },
 	{ 1367, 84, 2, 1 },
 	{ 1314, 79, 2, 1 },
@@ -312,7 +312,7 @@ static unsigned int c62lyTbl[NR_FREQ * NR_MT_CPU_DVFS][ARRAY_COL_SIZE] = {
 	{  643, 28, 4, 1 },
 	{  542, 22, 4, 1 },
 	{  501, 20, 4, 1 },
-	{  300, 13, 4, 2 },
+	{  500, 13, 4, 1 },
 
 	{ 1048, 96, 2, 1 },	/* CCI */
 	{  997, 90, 2, 1 },
@@ -329,12 +329,12 @@ static unsigned int c62lyTbl[NR_FREQ * NR_MT_CPU_DVFS][ARRAY_COL_SIZE] = {
 	{  459, 28, 4, 2 },
 	{  392, 22, 4, 2 },
 	{  339, 17, 4, 2 },
-	{  150, 13, 4, 2 },
+	{  300, 13, 4, 2 },
 };
 
 static unsigned int c65rTbl[NR_FREQ * NR_MT_CPU_DVFS][ARRAY_COL_SIZE] = {
 	/* Freq, Vproc, post_div, clk_div */
-	{ 2201, 96, 1, 1 },     /* L */
+	{ 2501, 96, 1, 1 },     /* L */
 	{ 2130, 88, 1, 1 },
 	{ 2068, 81, 1, 1 },
 	{ 2015, 75, 1, 1 },
@@ -349,9 +349,9 @@ static unsigned int c65rTbl[NR_FREQ * NR_MT_CPU_DVFS][ARRAY_COL_SIZE] = {
 	{ 1218, 25, 2, 1 },
 	{ 1085, 20, 2, 1 },
 	{  979, 16, 2, 1 },
-	{  900, 13, 2, 1 },
+	{  950, 13, 2, 1 },
 
-	{ 1601, 96, 1, 1 },     /* LL */
+	{ 2000, 96, 1, 1 },     /* LL */
 	{ 1515, 88, 1, 1 },
 	{ 1439, 81, 2, 1 },
 	{ 1374, 75, 2, 1 },
@@ -366,7 +366,7 @@ static unsigned int c65rTbl[NR_FREQ * NR_MT_CPU_DVFS][ARRAY_COL_SIZE] = {
 	{  643, 25, 4, 1 },
 	{  542, 20, 4, 1 },
 	{  501, 18, 4, 1 },
-	{  400, 13, 4, 2 },
+	{  500, 13, 4, 1 },
 
 	{ 1051, 96, 2, 1 },     /* CCI */
 	{ 1000, 88, 2, 1 },
@@ -388,7 +388,7 @@ static unsigned int c65rTbl[NR_FREQ * NR_MT_CPU_DVFS][ARRAY_COL_SIZE] = {
 
 static unsigned int c62dTbl[NR_FREQ * NR_MT_CPU_DVFS][ARRAY_COL_SIZE] = {
 	/* Freq, Vproc, post_div, clk_div */
-	{ 1801, 96, 1, 1 },     /* L */
+	{ 2501, 109, 1, 1 },     /* L */
 	{ 1793, 88, 1, 1 },
 	{ 1786, 81, 1, 1 },
 	{ 1780, 75, 1, 1 },
@@ -403,9 +403,9 @@ static unsigned int c62dTbl[NR_FREQ * NR_MT_CPU_DVFS][ARRAY_COL_SIZE] = {
 	{ 1218, 25, 2, 1 },
 	{ 1085, 20, 2, 1 },
 	{  979, 16, 2, 1 },
-	{  900, 13, 2, 1 },
+	{  950, 13, 2, 1 },
 
-	{ 1500, 96, 2, 1 },     /* LL */
+	{ 1800, 96, 2, 1 },     /* LL */
 	{ 1429, 88, 2, 1 },
 	{ 1367, 81, 2, 1 },
 	{ 1314, 75, 2, 1 },
@@ -420,7 +420,7 @@ static unsigned int c62dTbl[NR_FREQ * NR_MT_CPU_DVFS][ARRAY_COL_SIZE] = {
 	{  643, 25, 4, 1 },
 	{  542, 20, 4, 1 },
 	{  501, 18, 4, 1 },
-	{  400, 13, 4, 2 },
+	{  500, 13, 4, 1 },
 
 	{ 1048, 96, 2, 1 },     /* CCI */
 	{  997, 88, 2, 1 },
@@ -442,7 +442,7 @@ static unsigned int c62dTbl[NR_FREQ * NR_MT_CPU_DVFS][ARRAY_COL_SIZE] = {
 
 static unsigned int c62dlyTbl[NR_FREQ * NR_MT_CPU_DVFS][ARRAY_COL_SIZE] = {
 	/* Freq, Vproc, post_div, clk_div */
-	{ 1801, 96, 1, 1 },     /* L */
+	{ 2501, 109, 1, 1 },     /* L */
 	{ 1793, 90, 1, 1 },
 	{ 1786, 84, 1, 1 },
 	{ 1780, 79, 1, 1 },
@@ -457,9 +457,9 @@ static unsigned int c62dlyTbl[NR_FREQ * NR_MT_CPU_DVFS][ARRAY_COL_SIZE] = {
 	{ 1218, 28, 2, 1 },
 	{ 1085, 22, 2, 1 },
 	{  979, 17, 2, 1 },
-	{  900, 13, 2, 1 },
+	{  950, 13, 2, 1 },
 
-	{ 1500, 96, 2, 1 },     /* LL */
+	{ 1800, 96, 2, 1 },     /* LL */
 	{ 1429, 90, 2, 1 },
 	{ 1367, 84, 2, 1 },
 	{ 1314, 79, 2, 1 },
@@ -474,7 +474,7 @@ static unsigned int c62dlyTbl[NR_FREQ * NR_MT_CPU_DVFS][ARRAY_COL_SIZE] = {
 	{  643, 28, 4, 1 },
 	{  542, 22, 4, 1 },
 	{  501, 20, 4, 1 },
-	{  400, 13, 4, 2 },
+	{  500, 13, 4, 1 },
 
 	{ 1048, 96, 2, 1 },     /* CCI */
 	{  997, 90, 2, 1 },
@@ -496,7 +496,7 @@ static unsigned int c62dlyTbl[NR_FREQ * NR_MT_CPU_DVFS][ARRAY_COL_SIZE] = {
 
 static unsigned int c65odTbl[NR_FREQ * NR_MT_CPU_DVFS][ARRAY_COL_SIZE] = {
 	/* Freq, Vproc, post_div, clk_div */
-	{ 2301, 109, 1, 1 },     /* L */
+	{ 2501, 109, 1, 1 },     /* L */
 	{ 2215, 101, 1, 1 },
 	{ 2139, 93, 1, 1 },
 	{ 2074, 86, 1, 1 },
@@ -511,11 +511,11 @@ static unsigned int c65odTbl[NR_FREQ * NR_MT_CPU_DVFS][ARRAY_COL_SIZE] = {
 	{ 1218, 28, 2, 1 },
 	{ 1085, 22, 2, 1 },
 	{  979, 17, 2, 1 },
-	{  900, 13, 2, 1 },
+	{  950, 13, 2, 1 },
 
-	{ 1800, 109, 2, 1 },     /* LL */
-	{ 1682, 101, 2, 1 },
-	{ 1579, 93, 2, 1 },
+	{ 2000, 109, 1, 1 },     /* LL */
+	{ 1682, 101, 1, 1 },
+	{ 1579, 93, 1, 1 },
 	{ 1491, 86, 2, 1 },
 	{ 1402, 80, 2, 1 },
 	{ 1314, 73, 2, 1 },
@@ -528,7 +528,7 @@ static unsigned int c65odTbl[NR_FREQ * NR_MT_CPU_DVFS][ARRAY_COL_SIZE] = {
 	{  643, 28, 4, 1 },
 	{  542, 22, 4, 1 },
 	{  501, 20, 4, 1 },
-	{  400, 13, 4, 2 },
+	{  500, 13, 4, 1 },
 
 	{ 1051, 109, 2, 1 },     /* CCI */
 	{ 1000, 101, 2, 1 },
@@ -550,7 +550,7 @@ static unsigned int c65odTbl[NR_FREQ * NR_MT_CPU_DVFS][ARRAY_COL_SIZE] = {
 
 static unsigned int c65xTbl[NR_FREQ * NR_MT_CPU_DVFS][ARRAY_COL_SIZE] = {
 	/* Freq, Vproc, post_div, clk_div */
-	{ 2200, 109, 1, 1 },   /* L */
+	{ 2501, 109, 1, 1 },   /* L */
 	{ 2130, 101, 1, 1 },
 	{ 2068,  93, 1, 1 },
 	{ 2015,  86, 1, 1 },
@@ -565,9 +565,9 @@ static unsigned int c65xTbl[NR_FREQ * NR_MT_CPU_DVFS][ARRAY_COL_SIZE] = {
 	{ 1218,  28, 2, 1 },
 	{ 1085,  22, 2, 1 },
 	{  979,  17, 2, 1 },
-	{  900,  13, 2, 1 },
+	{  950,  13, 2, 1 },
 
-	{ 1600, 109, 1, 1 },   /* LL */
+	{ 2000, 109, 1, 1 },   /* LL */
 	{ 1515, 101, 1, 1 },
 	{ 1439,  93, 2, 1 },
 	{ 1374,  86, 2, 1 },
@@ -582,7 +582,7 @@ static unsigned int c65xTbl[NR_FREQ * NR_MT_CPU_DVFS][ARRAY_COL_SIZE] = {
 	{  643,  28, 4, 1 },
 	{  542,  22, 4, 1 },
 	{  501,  20, 4, 1 },
-	{  400,  13, 4, 2 },
+	{  500,  13, 4, 1 },
 
 	{ 1048, 109, 2, 1 },   /* CCI */
 	{  997, 101, 2, 1 },

@@ -27,9 +27,9 @@ Custom Linux 4.19 (non-GKI) kernel for the Xiaomi blossom family (MT6762 / MT676
 | Workflow | Root | SUSFS | CPU OC |
 |---|---|---|---|
 | **Build Nadeko Kernel** | NadekoSU | v2.4.0 | ✓ |
-| **Build Nadeko Kernel Vanilla** | – | – | – |
+| **Build Nadeko Kernel Vanilla** | – | – | ✓ |
 
-The NadekoSU + SUSFS + OC build raises the CPU L cluster to up to 2501 MHz at 1.200 V.
+CPU OC is baked into the source: the L cluster runs up to 2501 MHz at 1.200 V.
 
 ## Installation
 
