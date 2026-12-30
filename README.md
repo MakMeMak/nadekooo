@@ -14,7 +14,7 @@ Custom Linux 4.19 (non-GKI) kernel for the Xiaomi blossom family (MT6762 / MT676
 
 ## Features
 
-- Linux 4.19.325 with CIP patches (`-cip137-st21`)
+- Linux 4.19.325 with CIP patches (`-cip138-st22`)
 - Built with Clang LTO
 - Simple LMK
 - eBPF with JIT
