@@ -109,9 +109,8 @@ jobs:
 
           echo "oc=$OC defconfig=blossom_defconfig"
 
-          COMMIT_MSG=$(git log -1 --format='%s' 2>/dev/null | cut -c1-70 | sed -e 's/&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>/\&gt;/g')
-          bash .github/scripts/tg.sh "$(printf '🔄 <b>Nadeko Kernel</b> — build started\n\n📦 <b>Variant:</b> %s\n🔧 <b>Compiler:</b> %s\n📝 <b>Commit:</b> <code>%s</code> %s\n\n⏳ <i>Preparing toolchain, NadekoSU &amp; SUSFS…</i>' \
-            "${TAGS}" "${COMPILER}" "${GITHUB_SHA:0:9}" "${COMMIT_MSG}")"
+          bash .github/scripts/tg.sh "$(printf '🔄 <b>Nadeko Kernel</b> — build started\n\n📦 <b>Variant:</b> %s\n🔧 <b>Compiler:</b> %s\n\n⏳ <i>Preparing toolchain, NadekoSU &amp; SUSFS…</i>' \
+            "${TAGS}" "${COMPILER}")"
 
       - name: Install dependencies
         run: |
@@ -486,15 +485,11 @@ jobs:
 
           TITLE="NadekoSU ${KSU_TAG#-nsu}"
           FEATURES=$(printf '%s' "${VARIANT_TAGS#-}" | sed 's/-/ + /g')
-          COMMIT_MSG=$(git log -1 --format='%s' 2>/dev/null | cut -c1-70 || true)
-          COMMIT_MSG=$(printf '%s' "$COMMIT_MSG" | esc)
 
           THREAD_ARG=()
           if [ -n "${THREAD_ID:-}" ]; then
             THREAD_ARG=(-F "message_thread_id=${THREAD_ID}")
           fi
-
-          FOOTER="<b>Commit:</b> <code>${GITHUB_SHA:0:9}</code> ${COMMIT_MSG}"
 
           if [ "$JOB_STATUS" = "success" ]; then
             B_MIN=$(( ${B_TIME:-0} / 60 ))
@@ -511,8 +506,7 @@ jobs:
             if [ -n "$SIZE" ]; then
               CAPTION+="💾 <b>Size:</b> ${SIZE}"$'\n'
             fi
-            CAPTION+="🔐 <b>MD5:</b> <code>${Z_MD5}</code>"$'\n\n'
-            CAPTION+="${FOOTER}"
+            CAPTION+="🔐 <b>MD5:</b> <code>${Z_MD5}</code>"
             bash .github/scripts/tg.sh "$(printf '📤 <b>Nadeko Kernel</b> — uploading artifact\n\n📦 <b>Variant:</b> %s\n🧩 <b>NadekoSU:</b> %s\n\n⏳ <i>Sending your zip to Telegram…</i>' \
               "${FEATURES}" "${KSU_TAG#-nsu}")"
             curl -s -F "chat_id=${GROUP_CHAT_ID}" "${THREAD_ARG[@]}" \
@@ -529,7 +523,6 @@ jobs:
             if [ -n "${KSU_TAG:-}" ]; then
               CAPTION+="🧩 <b>NadekoSU:</b> ${KSU_TAG#-nsu}"$'\n'
             fi
-            CAPTION+=$'\n'"${FOOTER}"
             curl -s -F "chat_id=${GROUP_CHAT_ID}" "${THREAD_ARG[@]}" \
               --form-string "text=${CAPTION}" \
               -F parse_mode=HTML \
@@ -545,7 +538,6 @@ jobs:
             if [ -n "${KSU_TAG:-}" ]; then
               CAPTION+="🧩 <b>NadekoSU:</b> ${KSU_TAG#-nsu}"$'\n'
             fi
-            CAPTION+=$'\n'"${FOOTER}"
             ERR_RAW=""
             if [ -f build.log ]; then
               ERR_RAW=$(grep -aE "error:|Error [0-9]+|undefined reference|fatal error|FAILED|rejected|No such file|No rule to make" build.log | head -10 || true)
