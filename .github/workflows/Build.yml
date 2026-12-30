@@ -110,7 +110,7 @@ jobs:
           echo "oc=$OC defconfig=blossom_defconfig"
 
           COMMIT_MSG=$(git log -1 --format='%s' 2>/dev/null | cut -c1-70 | sed -e 's/&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>/\&gt;/g')
-          bash .github/scripts/tg.sh "$(printf '🔄 <b>Nadeko Kernel</b> · %s — build started\n<b>Compiler:</b> %s\n<b>Commit:</b> <code>%s</code> %s' \
+          bash .github/scripts/tg.sh "$(printf '🔄 <b>Nadeko Kernel</b> — build started\n\n📦 <b>Variant:</b> %s\n🔧 <b>Compiler:</b> %s\n📝 <b>Commit:</b> <code>%s</code> %s\n\n⏳ <i>Preparing toolchain, NadekoSU &amp; SUSFS…</i>' \
             "${TAGS}" "${COMPILER}" "${GITHUB_SHA:0:9}" "${COMMIT_MSG}")"
 
       - name: Install dependencies
@@ -345,8 +345,8 @@ jobs:
       # ---------- build ----------
       - name: "Report: compiling"
         run: |
-          bash .github/scripts/tg.sh "$(printf '🔨 <b>Compiling kernel…</b>\nNadekoSU %s · %s · compiler %s' \
-            "${KSU_TAG#-nsu}" "${VARIANT_TAGS}" "${COMPILER}")"
+          bash .github/scripts/tg.sh "$(printf '🔨 <b>Nadeko Kernel</b> — compiling\n\n📦 <b>Variant:</b> %s\n🧩 <b>NadekoSU:</b> %s\n🔧 <b>Compiler:</b> %s\n\n⏳ <i>Building the kernel — this takes around 8 minutes…</i>' \
+            "${VARIANT_TAGS}" "${KSU_TAG#-nsu}" "${COMPILER}")"
 
       - name: Build kernel
         run: |
@@ -375,8 +375,8 @@ jobs:
 
       - name: "Report: packaging"
         run: |
-          bash .github/scripts/tg.sh "$(printf '📦 <b>Kernel built</b> — packaging AnyKernel3…\nNadekoSU %s · %s' \
-            "${KSU_TAG#-nsu}" "${VARIANT_TAGS}")"
+          bash .github/scripts/tg.sh "$(printf '📦 <b>Nadeko Kernel</b> — kernel built\n\n📦 <b>Variant:</b> %s\n🧩 <b>NadekoSU:</b> %s\n🔧 <b>Compiler:</b> %s\n\n⏳ <i>Packaging AnyKernel3 zip…</i>' \
+            "${VARIANT_TAGS}" "${KSU_TAG#-nsu}" "${COMPILER}")"
 
       - name: Get kernel version
         run: |
@@ -502,19 +502,21 @@ jobs:
             B_MIN=$(( ${B_TIME:-0} / 60 ))
             B_SEC=$(( ${B_TIME:-0} % 60 ))
             SIZE=$(du -h "${ARTIFACT_NAME}.zip" 2>/dev/null | cut -f1 || true)
-            CAPTION="✅ <b>Nadeko Kernel</b> · ${TITLE}"$'\n'
+            CAPTION="✅ <b>Nadeko Kernel</b> — build finished"$'\n\n'
             if [ -n "$FEATURES" ]; then
-              CAPTION+="<b>Features:</b> ${FEATURES}"$'\n'
+              CAPTION+="📦 <b>Variant:</b> ${FEATURES}"$'\n'
             fi
-            CAPTION+=$'\n'"<b>Kernel:</b> <code>${KERNEL_VER}</code>"$'\n'
-            CAPTION+="<b>Compiler:</b> ${COMPILER_VER}"$'\n'
-            CAPTION+="<b>Build time:</b> ${B_MIN}m ${B_SEC}s"$'\n'
+            CAPTION+="🧩 <b>NadekoSU:</b> ${KSU_TAG#-nsu}"$'\n'
+            CAPTION+="🐧 <b>Kernel:</b> <code>${KERNEL_VER}</code>"$'\n\n'
+            CAPTION+="🔧 <b>Compiler:</b> ${COMPILER_VER}"$'\n'
+            CAPTION+="⏱ <b>Build time:</b> ${B_MIN}m ${B_SEC}s"$'\n'
             if [ -n "$SIZE" ]; then
-              CAPTION+="<b>Size:</b> ${SIZE}"$'\n'
+              CAPTION+="💾 <b>Size:</b> ${SIZE}"$'\n'
             fi
-            CAPTION+="<b>MD5:</b> <code>${Z_MD5}</code>"$'\n'
-            CAPTION+=$'\n'"${FOOTER}"
-            bash .github/scripts/tg.sh "📤 <b>Nadeko Kernel</b> · ${TITLE} — sending build artifact…"
+            CAPTION+="🔐 <b>MD5:</b> <code>${Z_MD5}</code>"$'\n\n'
+            CAPTION+="${FOOTER}"
+            bash .github/scripts/tg.sh "$(printf '📤 <b>Nadeko Kernel</b> — uploading artifact\n\n📦 <b>Variant:</b> %s\n🧩 <b>NadekoSU:</b> %s\n\n⏳ <i>Sending your zip to Telegram…</i>' \
+              "${FEATURES}" "${KSU_TAG#-nsu}")"
             curl -s -F "chat_id=${GROUP_CHAT_ID}" "${THREAD_ARG[@]}" \
               -F "document=@${ARTIFACT_NAME}.zip" \
               --form-string "caption=${CAPTION}" \
@@ -522,12 +524,14 @@ jobs:
               "https://api.telegram.org/bot${BOT_TOKEN}/sendDocument" > /dev/null
             bash .github/scripts/tg.sh --delete
           else
-            bash .github/scripts/tg.sh "❌ <b>Nadeko Kernel</b> · ${TITLE} — build failed, posting error…"
-            CAPTION="❌ <b>Nadeko Kernel</b> · ${TITLE} — <b>build failed</b>"$'\n'
+            bash .github/scripts/tg.sh "$(printf '❌ <b>Nadeko Kernel</b> — build failed\n\n📦 <b>Variant:</b> %s\n🧩 <b>NadekoSU:</b> %s\n\n⏳ <i>Posting the build log and error…</i>' \
+              "${FEATURES}" "${KSU_TAG#-nsu}")"
+            CAPTION="❌ <b>Nadeko Kernel</b> — build failed"$'\n\n'
             if [ -n "$FEATURES" ]; then
-              CAPTION+="<b>Features:</b> ${FEATURES}"$'\n'
+              CAPTION+="📦 <b>Variant:</b> ${FEATURES}"$'\n'
             fi
-            CAPTION+=$'\n'"${FOOTER}"
+            CAPTION+="🧩 <b>NadekoSU:</b> ${KSU_TAG#-nsu}"$'\n\n'
+            CAPTION+="${FOOTER}"
             ERR_RAW=""
             if [ -f build.log ]; then
               ERR_RAW=$(grep -aE "error:|Error [0-9]+|undefined reference|fatal error|FAILED|rejected|No such file|No rule to make" build.log | head -10 || true)
@@ -536,8 +540,8 @@ jobs:
               fi
             fi
             if [ -n "$ERR_RAW" ]; then
-              ERR=$(printf '%s' "$ERR_RAW" | esc | head -c 520 | sed -E 's/&[A-Za-z]*$//')
-              CAPTION+=$'\n\n'"<b>Error:</b>"$'\n'"<pre>${ERR}</pre>"
+              ERR=$(printf '%s' "$ERR_RAW" | esc | head -c 450 | sed -E 's/&[A-Za-z]*$//')
+              CAPTION+=$'\n\n'"🚨 <b>Error:</b>"$'\n'"<pre>${ERR}</pre>"
             fi
             if [ -f build.log ]; then
               curl -s -F "chat_id=${GROUP_CHAT_ID}" "${THREAD_ARG[@]}" \
