@@ -31,7 +31,7 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Install dependencies
         run: |
@@ -222,21 +222,21 @@ jobs:
           zip -r9 ../${ARTIFACT_NAME}-prebuilts.zip *
 
       - name: Upload AnyKernel package
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: ${{ env.ARTIFACT_NAME }}
           path: ${{ env.ARTIFACT_NAME }}.zip
           retention-days: 30
 
       - name: Upload Prebuilt Artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: ${{ env.ARTIFACT_NAME }}-prebuilts
           path: ${{ env.ARTIFACT_NAME }}-prebuilts.zip
           retention-days: 30
 
       - name: Upload build log
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         if: always()
         with:
           name: build-log-${{ env.ARTIFACT_NAME }}
