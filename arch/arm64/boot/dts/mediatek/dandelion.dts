@@ -73,7 +73,7 @@
 
 		mivr = <4500000>;	/* uV */
 		cv = <4550000>;		/* uA */
-		ichg = <1500000>;	/* uA */
+		ichg = <2500000>;	/* uA */
 		ieoc = <700000>;	/* uA */
 		safety_timer = <12>;		/* hour */
 		en_st;
@@ -87,22 +87,22 @@
 
 &pe2 {
 	/* dual charger in series */
-	dcs_chg1_charger_current = <2000000>;
-	dcs_chg2_charger_current = <2000000>;
+	dcs_chg1_charger_current = <2500000>;
+	dcs_chg2_charger_current = <2500000>;
 };
 
 &pdc {
 	pd_vbus_upper_bound = <12000000>;
 
 	/* dual charger in series */
-	dcs_chg1_charger_current = <2000000>;
-	dcs_chg2_charger_current = <2000000>;
+	dcs_chg1_charger_current = <2500000>;
+	dcs_chg2_charger_current = <2500000>;
 };
 
 &pe4 {
 	/* dual charger in series*/
-	dcs_chg1_charger_current = <2000000>;
-	dcs_chg2_charger_current = <2000000>;
+	dcs_chg1_charger_current = <2500000>;
+	dcs_chg2_charger_current = <2500000>;
 };
 
 /* CHARGER end */

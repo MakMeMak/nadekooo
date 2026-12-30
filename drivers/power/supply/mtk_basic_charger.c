@@ -212,7 +212,7 @@ static bool select_charging_current_limit(struct mtk_charger *info,
 		if (info->config == DUAL_CHARGERS_IN_SERIES) {
 			pdata2->input_current_limit =
 				pdata->input_current_limit;
-			pdata2->charging_current_limit = 2000000;
+			pdata2->charging_current_limit = 2500000;
 		}
 	} else if (info->chr_type == POWER_SUPPLY_TYPE_USB_FLOAT) {
 		/* NONSTANDARD_CHARGER */
