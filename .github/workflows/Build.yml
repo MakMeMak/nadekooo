@@ -1,14 +1,3 @@
-# MTK Kernel Build - unified workflow, tick any variants and they all build in parallel
-#
-#   nadekosu_susfs     : NadekoSU + SUSFS
-#   nadekosu_susfs_oc  : NadekoSU + SUSFS + overclock (L cluster 2501MHz)
-#   compiler           : neutron (default) / geopelia / crdroid / proton / zyc / greenforce, applies to all variants
-#
-# Both variants ship NadekoSU + SUSFS v2.4.0, -Nadeko-65Hz localversion,
-# widen-charging limits and the nt36xxx touch enhancements.
-# Telegram: one live progress message (edited in place by .github/scripts/tg.sh),
-# replaced at the end by the result message + attached artifact / build log.
-
 name: Build Nadeko Kernel
 
 on:
@@ -124,8 +113,6 @@ jobs:
           git config --global http.sslVerify false
           git config --global url."https://".insteadOf git://
 
-      # ---------- toolchain (picked with the 'compiler' input) ----------
-      # every branch sets: CLANG_DIR, TC_CROSS (arm64 prefix), TC_CROSS32 (arm32 prefix)
       - name: Setup crdroid Clang + LineageOS GCC
         if: env.COMPILER == 'crdroid'
         run: |
@@ -149,18 +136,30 @@ jobs:
             echo "/tmp/gcc-arm/bin"
           } >> "$GITHUB_PATH"
 
-      - name: Setup Neutron Clang
+      - name: Cache Neutron Clang
         if: env.COMPILER == 'neutron'
+        id: ntcache
+        uses: actions/cache@v6
+        with:
+          path: /tmp/clang
+          key: neutron-clang-06092026
+
+      - name: Setup Neutron Clang
+        if: env.COMPILER == 'neutron' && steps.ntcache.outputs.cache-hit != 'true'
         run: |
           sudo apt-get install -y zstd file
           mkdir -p /tmp/clang && cd /tmp/clang
           ANTMAN="https://raw.githubusercontent.com/Neutron-Toolchains/antman/main/antman"
-          bash <(curl -fsS "$ANTMAN") -S
-          # recent Neutron builds want a newer glibc than the runner has
+          bash <(curl -fsS "$ANTMAN") -S=06092026
           if ! ./bin/clang --version >/dev/null 2>&1; then
             echo "Host glibc too old for this build, patching toolchain..."
             bash <(curl -fsS "$ANTMAN") --patch=glibc
           fi
+
+      - name: Configure Neutron Clang
+        if: env.COMPILER == 'neutron'
+        run: |
+          /tmp/clang/bin/clang --version | head -1
           {
             echo "CLANG_DIR=/tmp/clang"
             echo "TC_CROSS=aarch64-linux-gnu-"
@@ -218,9 +217,6 @@ jobs:
           } >> "$GITHUB_ENV"
           echo "/tmp/gf/greenforce-clang/bin" >> "$GITHUB_PATH"
 
-      # Geopelia (and other recent tarballs) are linked against a newer glibc than
-      # ubuntu-22.04 has (2.35), so clang dies with "GLIBC_2.38 not found".
-      # Patch the binaries with antman (same trick as Neutron) only when needed.
       - name: Patch toolchain glibc (if needed)
         if: env.COMPILER == 'geopelia' || env.COMPILER == 'zyc' || env.COMPILER == 'greenforce'
         run: |
@@ -241,8 +237,6 @@ jobs:
             aarch64-linux-android-gcc --version
             arm-linux-androideabi-gcc --version
           else
-            # the kernel Makefile needs <prefix>elfedit in PATH to locate binutils;
-            # use the ones shipped with the clang, fall back to Ubuntu's if it has none
             if ! command -v "${TC_CROSS}elfedit" >/dev/null || ! command -v "${TC_CROSS32}elfedit" >/dev/null; then
               echo "Clang has no bundled binutils, installing from apt..."
               sudo apt-get install -y binutils-aarch64-linux-gnu binutils-arm-linux-gnueabi
@@ -251,8 +245,6 @@ jobs:
             "${TC_CROSS32}ld" --version | head -1
           fi
 
-      # drop the "git" suffix from "24.0.0git" in the kernel version string
-      # (Linux version ... (Neutron clang version 24.0.0git, GNU ld ...))
       - name: Strip "git" from compiler version string
         run: |
           python3 - << 'PYEOF'
@@ -268,7 +260,6 @@ jobs:
           PYEOF
           grep -n "CC_VERSION=" scripts/mkcompile_h
 
-      # ---------- KSU: NadekoSU ----------
       - name: Integrate NadekoSU
         run: |
           set -o pipefail
@@ -282,7 +273,6 @@ jobs:
           echo "KSU_TAG=-nsu$((33300 + NSU_GIT_VER))" >> "$GITHUB_ENV"
           echo "NadekoSU version: $((33300 + NSU_GIT_VER))"
 
-      # ---------- add-on: SUSFS ----------
       - name: Apply SUSFS patch
         run: |
           chmod +x .github/scripts/susfs_setup.sh
@@ -316,7 +306,6 @@ jobs:
           EOF
           grep KSU_SUSFS "$DEFCONFIG"
 
-      # ---------- add-on: overclock ----------
       - name: Apply OC patch
         if: env.OC == 'true'
         run: python3 .github/scripts/oc_patch.py
@@ -329,9 +318,6 @@ jobs:
           echo "# CONFIG_LOCALVERSION_AUTO is not set" >> "$DEFCONFIG"
           grep LOCALVERSION "$DEFCONFIG"
 
-      # Newer clang (geopelia/zyc/greenforce) flags new warnings in the MTK vendor
-      # drivers (e.g. -Wconstant-conversion in gen4m/rlm_domain.c) and those drivers
-      # build with -Werror. Keep the warnings but don't let them fail the build.
       - name: Relax -Werror in vendor drivers (new clang)
         if: env.COMPILER != 'crdroid' && env.COMPILER != 'proton'
         run: |
@@ -341,7 +327,6 @@ jobs:
             sed -i -E '/^[^#]*ccflags/ s/(^|[[:space:]])-Werror([[:space:]]|$)/\1-Wno-error\2/g' "$f"
           done
 
-      # ---------- build ----------
       - name: "Report: compiling"
         run: |
           bash .github/scripts/tg.sh "$(printf '🔨 <b>Nadeko Kernel</b> — compiling\n\n📦 <b>Variant:</b> %s\n🧩 <b>NadekoSU:</b> %s\n🔧 <b>Compiler:</b> %s\n\n⏳ <i>Building the kernel — this takes around 8 minutes…</i>' \
@@ -352,7 +337,6 @@ jobs:
           set -eo pipefail
           START_TIME=$(date +%s)
 
-          # newer LLVM-style toolchains: lld + llvm binutils + integrated assembler
           LLVM_ARGS=""
           case "$COMPILER" in
             neutron|geopelia|zyc|greenforce)
@@ -465,8 +449,6 @@ jobs:
           set -eo pipefail
           esc() { sed -e 's/&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>/\&gt;/g'; }
 
-          # full compiler name, e.g. "Geopelia clang version 24.0.0git, Gino LLD 24.0.0"
-          # (only the "(https://...)" part is dropped; nothing else is shortened)
           CLANG_BIN="${CLANG_DIR:-/tmp/clang}/bin"
           CLANG_LINE=$("${CLANG_BIN}/clang" --version 2>/dev/null | head -1 | sed -E 's/ *\([^)]*\)//g' || true)
           LLD_LINE=$("${CLANG_BIN}/ld.lld" --version 2>/dev/null | head -1 | sed -E 's/ *\([^)]*\)//g' || true)
