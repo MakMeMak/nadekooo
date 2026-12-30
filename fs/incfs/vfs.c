@@ -290,6 +290,8 @@ static int parse_options(struct mount_options *opts, char *str)
 			opts->report_uid = true;
 			break;
 		case Opt_sysfs_name:
+			if (!args[0].from)
+				return -EINVAL;
 			/* strsep terminated this token. Match kobject naming. */
 			opts->sysfs_name = args[0].from;
 			strreplace(opts->sysfs_name, '/', '!');
@@ -1831,11 +1833,17 @@ struct dentry *incfs_mount_fs(struct file_system_type *type, int flags,
 
 	error = kern_path(dev_name, LOOKUP_FOLLOW | LOOKUP_DIRECTORY,
 			&backing_dir_path);
-	if (error || backing_dir_path.dentry == NULL ||
-		!d_really_is_positive(backing_dir_path.dentry)) {
+	if (error) {
 		pr_err("incfs: Error accessing: %s.\n",
 			dev_name);
 		goto err_deactivate;
+	}
+	if (backing_dir_path.dentry == NULL ||
+	    !d_really_is_positive(backing_dir_path.dentry)) {
+		pr_err("incfs: Error accessing: %s.\n",
+			dev_name);
+		error = -ENOENT;
+		goto err_put_path;
 	}
 	src_fs_sb = backing_dir_path.dentry->d_sb;
 	sb->s_maxbytes = src_fs_sb->s_maxbytes;
