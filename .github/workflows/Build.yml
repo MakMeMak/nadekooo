@@ -1,10 +1,7 @@
 # MTK Kernel Build - unified workflow, tick any variants and they all build in parallel
 #
-#   vanilla            : no KSU (blossom_noksu_defconfig)
-#   nadekosu           : NadekoSU
-#   nadekosu_oc        : NadekoSU + overclock (L cluster 2501MHz)
 #   nadekosu_susfs     : NadekoSU + SUSFS
-#   nadekosu_susfs_oc  : NadekoSU + SUSFS + overclock
+#   nadekosu_susfs_oc  : NadekoSU + SUSFS + overclock (L cluster 2501MHz)
 #   compiler           : neutron (default) / geopelia / crdroid / proton / zyc / greenforce, applies to all variants
 
 name: Build Nadeko Kernel
@@ -12,21 +9,6 @@ name: Build Nadeko Kernel
 on:
   workflow_dispatch:
     inputs:
-      vanilla:
-        description: "Vanilla (no KSU)"
-        required: false
-        default: false
-        type: boolean
-      nadekosu:
-        description: "NadekoSU"
-        required: false
-        default: true
-        type: boolean
-      nadekosu_oc:
-        description: "NadekoSU + OC"
-        required: false
-        default: false
-        type: boolean
       nadekosu_susfs:
         description: "NadekoSU + SUSFS"
         required: false
@@ -35,7 +17,7 @@ on:
       nadekosu_susfs_oc:
         description: "NadekoSU + SUSFS + OC"
         required: false
-        default: false
+        default: true
         type: boolean
       compiler:
         description: "Compiler"
@@ -87,9 +69,6 @@ jobs:
         run: |
           ITEMS=""
           add() { ITEMS="${ITEMS:+$ITEMS,}{\"name\":\"$1\",\"ksu\":\"$2\",\"susfs\":\"$3\",\"oc\":\"$4\"}"; }
-          [ "${{ inputs.vanilla }}" = "true" ]           && add vanilla none false false
-          [ "${{ inputs.nadekosu }}" = "true" ]          && add nadekosu nadekosu false false
-          [ "${{ inputs.nadekosu_oc }}" = "true" ]       && add nadekosu-oc nadekosu false true
           [ "${{ inputs.nadekosu_susfs }}" = "true" ]    && add nadekosu-susfs nadekosu true false
           [ "${{ inputs.nadekosu_susfs_oc }}" = "true" ] && add nadekosu-susfs-oc nadekosu true true
           if [ -z "$ITEMS" ]; then
