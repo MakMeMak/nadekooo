@@ -162,7 +162,7 @@ static struct audit_parent *audit_init_parent(struct path *path)
 	parent->mark.mask = AUDIT_FS_WATCH;
 	ret = fsnotify_add_inode_mark(&parent->mark, inode, 0);
 	if (ret < 0) {
-		audit_free_parent(parent);
+		audit_put_parent(parent);
 		return ERR_PTR(ret);
 	}
 
@@ -525,8 +525,11 @@ static int __init audit_watch_init(void)
 {
 	audit_watch_group = fsnotify_alloc_group(&audit_watch_fsnotify_ops);
 	if (IS_ERR(audit_watch_group)) {
+		int err = PTR_ERR(audit_watch_group);
+
 		audit_watch_group = NULL;
 		audit_panic("cannot create audit fsnotify group");
+		return err;
 	}
 	return 0;
 }

@@ -159,6 +159,14 @@ static struct kobj_type incfs_kobj_node_ktype = {
 	.release	= &incfs_sysfs_release,
 };
 
+static void incfs_put_sysfs_node(struct incfs_sysfs_node *node)
+{
+	kobject_put(&node->isn_sysfs_node);
+	/* The release callback can run after the final put returns. */
+	wait_for_completion(&node->isn_completion);
+	kfree(node);
+}
+
 struct incfs_sysfs_node *incfs_add_sysfs_node(const char *name,
 					      struct mount_info *mi)
 {
@@ -187,11 +195,7 @@ struct incfs_sysfs_node *incfs_add_sysfs_node(const char *name,
 	return node;
 
 err:
-	/*
-	 * Note kobject_put always calls release, so incfs_sysfs_release will
-	 * free node
-	 */
-	kobject_put(&node->isn_sysfs_node);
+	incfs_put_sysfs_node(node);
 	return ERR_PTR(error);
 }
 
@@ -201,7 +205,5 @@ void incfs_free_sysfs_node(struct incfs_sysfs_node *node)
 		return;
 
 	sysfs_remove_group(&node->isn_sysfs_node, &mount_attr_group);
-	kobject_put(&node->isn_sysfs_node);
-	wait_for_completion_interruptible(&node->isn_completion);
-	kfree(node);
+	incfs_put_sysfs_node(node);
 }

@@ -4466,13 +4466,23 @@ static int sysfs_rename_test(const char *mount_dir)
 	     mount_dir2);
 	rmdir(mount_dir2); /* In case we crashed before */
 	TESTSYSCALL(mkdir(mount_dir2, 0777));
-	TEST(mount_fs_opt(mount_dir2, backing_dir, "sysfs_name=2", false),
+	TESTEQUAL(mount_fs_opt(mount_dir2, backing_dir, "sysfs_name=2", false),
 		  -1);
 
 	/* Try mounting another instance then remounting with existing name */
 	TESTEQUAL(mount_fs(mount_dir2, backing_dir, 0), 0);
 	TESTEQUAL(mount_fs_opt(mount_dir2, backing_dir, "sysfs_name=2", true),
 		  -1);
+
+	/* A failed rename must leave the previous node in place. */
+	TESTEQUAL(mount_fs_opt(mount_dir2, backing_dir,
+			       "sysfs_name=unused,sysfs_name=1", true), 0);
+	TESTEQUAL(sysfs_test_directories(true, true), 0);
+	TESTEQUAL(mount_fs_opt(mount_dir2, backing_dir,
+			       "sysfs_name=2,rlog_pages=4", true), -1);
+	TESTEQUAL(sysfs_test_directories(true, true), 0);
+	TESTEQUAL(mount_fs_opt(mount_dir2, backing_dir, "", true), 0);
+	TESTEQUAL(sysfs_test_directories(false, true), 0);
 
 	/* Remount with no node */
 	TESTEQUAL(mount_fs_opt(mount_dir, backing_dir, "", true),

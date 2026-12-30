@@ -233,12 +233,6 @@ static const match_table_t option_tokens = {
 	{ Opt_err, NULL }
 };
 
-static void free_options(struct mount_options *opts)
-{
-	kfree(opts->sysfs_name);
-	opts->sysfs_name = NULL;
-}
-
 static int parse_options(struct mount_options *opts, char *str)
 {
 	substring_t args[MAX_OPT_ARGS];
@@ -282,6 +276,9 @@ static int parse_options(struct mount_options *opts, char *str)
 		case Opt_rlog_pages:
 			if (match_int(&args[0], &value))
 				return -EINVAL;
+			/* The ring buffer stores its byte size in an int. */
+			if (value < 0 || value > INT_MAX / PAGE_SIZE)
+				return -EINVAL;
 			opts->read_log_pages = value;
 			break;
 		case Opt_rlog_wakeup_cnt:
@@ -293,10 +290,11 @@ static int parse_options(struct mount_options *opts, char *str)
 			opts->report_uid = true;
 			break;
 		case Opt_sysfs_name:
-			opts->sysfs_name = match_strdup(&args[0]);
+			/* strsep terminated this token. Match kobject naming. */
+			opts->sysfs_name = args[0].from;
+			strreplace(opts->sysfs_name, '/', '!');
 			break;
 		default:
-			free_options(opts);
 			return -EINVAL;
 		}
 	}
@@ -1830,11 +1828,6 @@ struct dentry *incfs_mount_fs(struct file_system_type *type, int flags,
 	}
 
 	sb->s_bdi->ra_pages = options.readahead_pages;
-	if (!dev_name) {
-		pr_err("incfs: Backing dir is not set, filesystem can't be mounted.\n");
-		error = -ENOENT;
-		goto err_free_opts;
-	}
 
 	error = kern_path(dev_name, LOOKUP_FOLLOW | LOOKUP_DIRECTORY,
 			&backing_dir_path);
@@ -1842,7 +1835,7 @@ struct dentry *incfs_mount_fs(struct file_system_type *type, int flags,
 		!d_really_is_positive(backing_dir_path.dentry)) {
 		pr_err("incfs: Error accessing: %s.\n",
 			dev_name);
-		goto err_free_opts;
+		goto err_deactivate;
 	}
 	src_fs_sb = backing_dir_path.dentry->d_sb;
 	sb->s_maxbytes = src_fs_sb->s_maxbytes;
@@ -1907,13 +1900,10 @@ struct dentry *incfs_mount_fs(struct file_system_type *type, int flags,
 	sb->s_flags |= SB_ACTIVE;
 
 	pr_debug("incfs: mount\n");
-	free_options(&options);
 	return dget(sb->s_root);
 
 err_put_path:
 	path_put(&backing_dir_path);
-err_free_opts:
-	free_options(&options);
 err_deactivate:
 	deactivate_locked_super(sb);
 	pr_err("incfs: mount failed %d\n", error);
@@ -1933,18 +1923,12 @@ static int incfs_remount_fs(struct super_block *sb, int *flags, char *data)
 
 	if (options.report_uid != mi->mi_options.report_uid) {
 		pr_err("incfs: Can't change report_uid mount option on remount\n");
-		err = -EOPNOTSUPP;
-		goto out;
+		return -EOPNOTSUPP;
 	}
 
 	err = incfs_realloc_mount_info(mi, &options);
-	if (err)
-		goto out;
-
-	pr_debug("incfs: remount\n");
-
-out:
-	free_options(&options);
+	if (!err)
+		pr_debug("incfs: remount\n");
 	return err;
 }
 

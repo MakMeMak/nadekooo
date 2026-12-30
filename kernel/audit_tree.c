@@ -681,6 +681,8 @@ skip_it:
 
 int audit_make_tree(struct audit_krule *rule, char *pathname, u32 op)
 {
+	if (!audit_tree_group)
+		return -EOPNOTSUPP;
 
 	if (pathname[0] != '/' ||
 	    rule->listnr != AUDIT_FILTER_EXIT ||
@@ -1032,12 +1034,17 @@ static int __init audit_tree_init(void)
 {
 	int i;
 
-	audit_tree_group = fsnotify_alloc_group(&audit_tree_ops);
-	if (IS_ERR(audit_tree_group))
-		audit_panic("cannot initialize fsnotify group for rectree watches");
-
 	for (i = 0; i < HASH_SIZE; i++)
 		INIT_LIST_HEAD(&chunk_hash_heads[i]);
+
+	audit_tree_group = fsnotify_alloc_group(&audit_tree_ops);
+	if (IS_ERR(audit_tree_group)) {
+		int err = PTR_ERR(audit_tree_group);
+
+		audit_tree_group = NULL;
+		audit_panic("cannot initialize fsnotify group for rectree watches");
+		return err;
+	}
 
 	return 0;
 }

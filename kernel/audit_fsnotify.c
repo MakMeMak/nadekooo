@@ -88,6 +88,9 @@ struct audit_fsnotify_mark *audit_alloc_mark(struct audit_krule *krule, char *pa
 	struct inode *inode;
 	int ret;
 
+	if (!audit_fsnotify_group)
+		return ERR_PTR(-EOPNOTSUPP);
+
 	if (pathname[0] != '/' || pathname[len-1] == '/')
 		return ERR_PTR(-EINVAL);
 
@@ -209,8 +212,11 @@ static int __init audit_fsnotify_init(void)
 {
 	audit_fsnotify_group = fsnotify_alloc_group(&audit_mark_fsnotify_ops);
 	if (IS_ERR(audit_fsnotify_group)) {
+		int err = PTR_ERR(audit_fsnotify_group);
+
 		audit_fsnotify_group = NULL;
 		audit_panic("cannot create audit fsnotify group");
+		return err;
 	}
 	return 0;
 }

@@ -50,7 +50,6 @@ struct mount_info *incfs_alloc_mount_info(struct super_block *sb,
 {
 	struct mount_info *mi = NULL;
 	int error = 0;
-	struct incfs_sysfs_node *node;
 
 	mi = kzalloc(sizeof(*mi), GFP_NOFS);
 	if (!mi)
@@ -74,13 +73,6 @@ struct mount_info *incfs_alloc_mount_info(struct super_block *sb,
 	INIT_DELAYED_WORK(&mi->mi_zstd_cleanup_work, zstd_free_workspace);
 	mutex_init(&mi->mi_le_mutex);
 
-	node = incfs_add_sysfs_node(options->sysfs_name, mi);
-	if (IS_ERR(node)) {
-		error = PTR_ERR(node);
-		goto err;
-	}
-	mi->mi_sysfs_node = node;
-
 	error = incfs_realloc_mount_info(mi, options);
 	if (error)
 		goto err;
@@ -95,25 +87,33 @@ err:
 int incfs_realloc_mount_info(struct mount_info *mi,
 			     struct mount_options *options)
 {
+	struct incfs_sysfs_node *old_node = mi->mi_sysfs_node;
+	struct incfs_sysfs_node *new_node = old_node;
+	bool resize = options->read_log_pages != mi->mi_options.read_log_pages;
+	size_t new_buffer_size = PAGE_SIZE * options->read_log_pages;
 	void *new_buffer = NULL;
-	void *old_buffer;
-	size_t new_buffer_size = 0;
 
-	if (options->read_log_pages != mi->mi_options.read_log_pages) {
-		struct read_log_state log_state;
-		/*
-		 * Even though having two buffers allocated at once isn't
-		 * usually good, allocating a multipage buffer under a spinlock
-		 * is even worse, so let's optimize for the shorter lock
-		 * duration. It's not end of the world if we fail to increase
-		 * the buffer size anyway.
-		 */
-		if (options->read_log_pages > 0) {
-			new_buffer_size = PAGE_SIZE * options->read_log_pages;
-			new_buffer = kvzalloc(new_buffer_size, GFP_NOFS);
-			if (!new_buffer)
-				return -ENOMEM;
+	/* Leave the current log and sysfs node intact if remount fails. */
+	if (resize && new_buffer_size) {
+		new_buffer = kvzalloc(new_buffer_size, GFP_NOFS);
+		if (!new_buffer)
+			return -ENOMEM;
+	}
+
+	if (!options->sysfs_name) {
+		new_node = NULL;
+	} else if (!old_node || strcmp(options->sysfs_name,
+				       kobject_name(&old_node->isn_sysfs_node))) {
+		new_node = incfs_add_sysfs_node(options->sysfs_name, mi);
+		if (IS_ERR(new_node)) {
+			kvfree(new_buffer);
+			return PTR_ERR(new_node);
 		}
+	}
+
+	if (resize) {
+		struct read_log_state log_state;
+		void *old_buffer;
 
 		spin_lock(&mi->mi_log.rl_lock);
 		old_buffer = mi->mi_log.rl_ring_buf;
@@ -129,28 +129,13 @@ int incfs_realloc_mount_info(struct mount_info *mi,
 		kvfree(old_buffer);
 	}
 
-	if (options->sysfs_name && !mi->mi_sysfs_node)
-		mi->mi_sysfs_node = incfs_add_sysfs_node(options->sysfs_name,
-							 mi);
-	else if (!options->sysfs_name && mi->mi_sysfs_node) {
-		incfs_free_sysfs_node(mi->mi_sysfs_node);
-		mi->mi_sysfs_node = NULL;
-	} else if (options->sysfs_name &&
-		strcmp(options->sysfs_name,
-		       kobject_name(&mi->mi_sysfs_node->isn_sysfs_node))) {
-		incfs_free_sysfs_node(mi->mi_sysfs_node);
-		mi->mi_sysfs_node = incfs_add_sysfs_node(options->sysfs_name,
-							 mi);
-	}
-
-	if (IS_ERR(mi->mi_sysfs_node)) {
-		int err = PTR_ERR(mi->mi_sysfs_node);
-
-		mi->mi_sysfs_node = NULL;
-		return err;
-	}
+	mi->mi_sysfs_node = new_node;
+	if (new_node != old_node)
+		incfs_free_sysfs_node(old_node);
 
 	mi->mi_options = *options;
+	/* Only the kobject owns a persistent copy of the name. */
+	mi->mi_options.sysfs_name = NULL;
 	return 0;
 }
 
