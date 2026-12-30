@@ -1319,8 +1319,8 @@ static struct kobject *nvt_dm_mod_kobj;
 static struct kobject *nvt_dm_params_kobj;
 static struct kobject *nvt_dm_test_kobj;
 
-static bool fifo_fast_read = false;
-static bool game_mode_boost = false;
+static bool fifo_fast_read = true;
+static bool game_mode_boost = true;
 
 static void nvt_apply_game_mode_boost(bool enable)
 {
@@ -1561,6 +1561,10 @@ static int nvt_do_fw_recovery(const char *reason, bool verbose)
 		recovery_backoff_ms = 500U;
 		if (verbose)
 			NVT_LOG("nvt: %s firmware recovery completed\n", reason);
+#if NVT_TOUCH_DIFF_CHECK
+		if (READ_ONCE(game_mode_boost))
+			nvt_apply_game_mode_boost(true);
+#endif
 	}
 
 out_unlock:
@@ -3352,6 +3356,11 @@ static int32_t nvt_ts_resume(struct device *dev)
 #endif /* #if NVT_TOUCH_ESD_PROTECT */
 
 	bTouchIsAwake = 1;
+
+#if NVT_TOUCH_DIFF_CHECK
+	if (READ_ONCE(game_mode_boost))
+		nvt_apply_game_mode_boost(true);
+#endif
 
 	mutex_unlock(&ts->lock);
 

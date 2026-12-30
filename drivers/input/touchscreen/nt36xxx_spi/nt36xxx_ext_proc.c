@@ -1015,7 +1015,7 @@ static ssize_t nvt_pf_switch_proc_write(struct file *filp,const char __user *buf
 
 	/*2019.12.21 longcheer taocheng add for enable pf_proc start*/
 	/*function description*/
-	tmp_buf = kzalloc(count, GFP_KERNEL);
+	tmp_buf = kzalloc(count + 1, GFP_KERNEL);
 	if (!tmp_buf) {
 		NVT_ERR("Allocate tmp_buf fail!\n");
 		ret = -ENOMEM;
@@ -1203,7 +1203,7 @@ static ssize_t nvt_sensitivity_switch_proc_write(struct file *filp,const char __
 	}
 	/*2019.12.21 longcheer taocheng add for enable sensitivity_proc start*/
 	/*function description*/
-	tmp_buf = kzalloc(count, GFP_KERNEL);
+	tmp_buf = kzalloc(count + 1, GFP_KERNEL);
 	if (!tmp_buf) {
 		NVT_ERR("Allocate tmp_buf fail!\n");
 		ret = -ENOMEM;
@@ -1393,7 +1393,7 @@ static ssize_t nvt_er_range_switch_proc_write(struct file *filp,const char __use
 
 	/*2019.12.21 longcheer taocheng add for enable er_range_proc start*/
 	/*function description*/
-	tmp_buf = kzalloc(count, GFP_KERNEL);
+	tmp_buf = kzalloc(count + 1, GFP_KERNEL);
 	if (!tmp_buf) {
 		NVT_ERR("Allocate tmp_buf fail!\n");
 		ret = -ENOMEM;
@@ -1559,7 +1559,15 @@ static ssize_t nvt_max_power_switch_proc_read(struct file *filp, char __user *bu
 
 	mutex_unlock(&ts->lock);
 
-	cnt = snprintf(buf, PAGE_SIZE - len, "max_power_switch: %d\n", max_power_switch);
+	{
+		char tmp_buf[64];
+
+		cnt = snprintf(tmp_buf, sizeof(tmp_buf), "max_power_switch: %d\n", max_power_switch);
+		if (copy_to_user(buf, tmp_buf, min_t(size_t, cnt, count))) {
+			NVT_ERR("copy_to_user() error!\n");
+			return -EFAULT;
+		}
+	}
 	len += cnt;
 
 	NVT_LOG("--\n");
@@ -1580,7 +1588,16 @@ static ssize_t nvt_max_power_switch_proc_write(struct file *filp,const char __us
 		goto out;
 	}
 
-	ret = sscanf(buf, "%d", &tmp);
+	{
+		char tmp_buf[8] = {0};
+
+		if (copy_from_user(tmp_buf, buf, count)) {
+			NVT_ERR("copy_from_user() error!\n");
+			ret = -EFAULT;
+			goto out;
+		}
+		ret = sscanf(tmp_buf, "%d", &tmp);
+	}
 	if (ret != 1) {
 		NVT_ERR("Invalid value! ret = %d\n", ret);
 		ret = -EINVAL;
@@ -1764,7 +1781,7 @@ static ssize_t nvt_edge_reject_switch_proc_write(struct file *filp,const char __
 		goto out;
 	}
 
-	tmp_buf = kzalloc(count, GFP_KERNEL);
+	tmp_buf = kzalloc(count + 1, GFP_KERNEL);
 	if (!tmp_buf) {
 		NVT_ERR("Allocate tmp_buf fail!\n");
 		ret = -ENOMEM;
@@ -1959,7 +1976,7 @@ static ssize_t nvt_pocket_palm_switch_proc_write(struct file *filp,const char __
 	}
 	/*2020.01.02 longcheer taocheng add for enable pocket_palm_proc start*/
 	/*function description*/
-	tmp_buf = kzalloc(count, GFP_KERNEL);
+	tmp_buf = kzalloc(count + 1, GFP_KERNEL);
 	if (!tmp_buf) {
 		NVT_ERR("Allocate tmp_buf fail!\n");
 		ret = -ENOMEM;
@@ -2155,7 +2172,7 @@ static ssize_t nvt_charger_switch_proc_write(struct file *filp,const char __user
 		goto out;
 	}
 
-	tmp_buf = kzalloc(count, GFP_KERNEL);
+	tmp_buf = kzalloc(count + 1, GFP_KERNEL);
 	if (!tmp_buf) {
 		NVT_ERR("Allocate tmp_buf fail!\n");
 		ret = -ENOMEM;
