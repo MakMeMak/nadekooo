@@ -134,13 +134,13 @@ static u32 target_clk;
 /*#define ENABLE_WAITIRQ_LOG*/       /* wait irq debug logs */
 /*#define ENABLE_STT_IRQ_LOG*/       /*show STT irq debug logs */
 /* Queue timestamp for deque. Update when non-drop frame @SOF */
-#define TIMESTAMP_QUEUE_EN          (0)
+#define TIMESTAMP_QUEUE_EN          (1)
 #if (TIMESTAMP_QUEUE_EN == 1)
 #define TSTMP_SUBSAMPLE_INTPL		(1)
 #else
 #define TSTMP_SUBSAMPLE_INTPL		(0)
 #endif
-#define ISP_BOTTOMHALF_WORKQ		(1)
+#define ISP_BOTTOMHALF_WORKQ		(0)
 
 #if (ISP_BOTTOMHALF_WORKQ == 1)
 #include <linux/workqueue.h>
@@ -503,7 +503,7 @@ static struct isp_sec_dapc_reg lock_reg;
 static unsigned int sec_on;
 #endif
 
-#define AEE_DUMP_BY_USING_ION_MEMORY
+/* #define AEE_DUMP_BY_USING_ION_MEMORY */
 #define AEE_DUMP_REDUCE_MEMORY
 #ifdef AEE_DUMP_REDUCE_MEMORY
 /* ion */
@@ -965,7 +965,7 @@ struct ISP_INFO_STRUCT {
 	struct ISP_BUF_INFO_STRUCT			BufInfo;
 	struct ISP_TIME_LOG_STRUCT             TimeLog;
 	#if (TIMESTAMP_QUEUE_EN == 1)
-	struct ISP_TIMESTPQ_INFO_STRUCT        TstpQInfo[CAM_AMOUNT];
+	struct ISP_TIMESTPQ_INFO_STRUCT        TstpQInfo[ISP_IRQ_TYPE_AMOUNT];
 	#endif
 };
 
@@ -5438,7 +5438,7 @@ static signed int ISP_P2_BufQue_Update_ListCIdx(
  *
  *****************************************************************************/
 static signed int ISP_P2_BufQue_Erase(enum ISP_P2_BUFQUE_PROPERTY propertyU,
-enum ISP_P2_BUFQUE_LIST_TAG listTag, signed int idx)
+enum ISP_P2_BUFQUE_LIST_TAG listTag, signed int idxU)
 {
 	signed int ret =  -1;
 	bool stop = false;
@@ -5446,7 +5446,13 @@ enum ISP_P2_BUFQUE_LIST_TAG listTag, signed int idx)
 	signed int cnt = 0;
 	int tmpIdx = 0;
 	unsigned int property = 0;
+	unsigned int idx = 0;
 
+	if (idxU < 0) {
+		pr_info("idxU abnormal error(%d)\n", idxU);
+		return ret;
+	}
+	idx = idxU;
 	property = propertyU;
 
 	switch (listTag) {
@@ -5459,6 +5465,7 @@ enum ISP_P2_BUFQUE_LIST_TAG listTag, signed int idx)
 		P2_FramePackage_List[property][idx].frameNum = 0;
 		P2_FramePackage_List[property][idx].dequedNum = 0;
 		/* [2] update first index */
+		if (tmpIdx >= 0) {
 		if (P2_FramePackage_List[property][tmpIdx].dupCQIdx == -1) {
 			/* traverse count needed, cuz user may erase the */
 			/* element but not the one at first idx */
@@ -5497,6 +5504,7 @@ enum ISP_P2_BUFQUE_LIST_TAG listTag, signed int idx)
 					P2_FramePack_List_Idx[property].end;
 
 		}
+		}
 		break;
 	case ISP_P2_BUFQUE_LIST_TAG_UNIT:
 		tmpIdx = P2_FrameUnit_List_Idx[property].start;
@@ -5506,6 +5514,7 @@ enum ISP_P2_BUFQUE_LIST_TAG listTag, signed int idx)
 		P2_FrameUnit_List[property][idx].cqMask =  0x0;
 		P2_FrameUnit_List[property][idx].bufSts = ISP_P2_BUF_STATE_NONE;
 		/* [2]update first index */
+		if (tmpIdx >= 0) {
 		if (P2_FrameUnit_List[property][tmpIdx].bufSts ==
 		ISP_P2_BUF_STATE_NONE) {
 			/* traverse count needed, cuz user may erase the */
@@ -5550,6 +5559,7 @@ enum ISP_P2_BUFQUE_LIST_TAG listTag, signed int idx)
 				P2_FrameUnit_List_Idx[property].start =
 					P2_FrameUnit_List_Idx[property].end;
 
+		}
 		}
 		break;
 	default:
@@ -5784,6 +5794,7 @@ static inline unsigned int ISP_P2_BufQue_WaitEventState(
 {
 	unsigned int ret = MFALSE;
 	signed int index = -1;
+	unsigned int local_idx = 0;
 	unsigned int property;
 
 	if (param.property >= ISP_P2_BUFQUE_PROPERTY_NUM) {
@@ -5794,19 +5805,29 @@ static inline unsigned int ISP_P2_BufQue_WaitEventState(
 	/*  */
 	switch (type) {
 	case ISP_P2_BUFQUE_MATCH_TYPE_WAITDQ:
-		spin_lock(&(SpinLock_P2FrameList));
 		index = *idx;
-		if (P2_FrameUnit_List[property][index].bufSts ==
+		if (index < 0) {
+			pr_info("index abnormal error(%d) 1\n", index);
+			return ret;
+		}
+		spin_lock(&(SpinLock_P2FrameList));
+		local_idx = index;
+		if (P2_FrameUnit_List[property][local_idx].bufSts ==
 		    ISP_P2_BUF_STATE_RUNNING)
 			ret = MTRUE;
 
 		spin_unlock(&(SpinLock_P2FrameList));
 		break;
 	case ISP_P2_BUFQUE_MATCH_TYPE_WAITFM:
-		spin_lock(&(SpinLock_P2FrameList));
 		index = *idx;
-		if (P2_FramePackage_List[property][index].dequedNum ==
-		    P2_FramePackage_List[property][index].frameNum)
+		if (index < 0) {
+			pr_info("index abnormal error(%d) 2\n", index);
+			return ret;
+		}
+		spin_lock(&(SpinLock_P2FrameList));
+		local_idx = index;
+		if (P2_FramePackage_List[property][local_idx].dequedNum ==
+		    P2_FramePackage_List[property][local_idx].frameNum)
 			ret = MTRUE;
 
 		spin_unlock(&(SpinLock_P2FrameList));
@@ -6078,7 +6099,7 @@ static signed int ISP_P2_BufQue_CTRL_FUNC(struct ISP_P2_BUFQUE_STRUCT param)
 				idx, param.property, param.processID,
 				param.callerID);
 				ret =  -EFAULT;
-			} else if (restTime == -SIG_ERESTARTSYS) {
+			} else if (restTime == -512) {
 				pr_err("be stopped, restime(%d)", restTime);
 				ret =  -EFAULT;
 				break;
@@ -6180,7 +6201,7 @@ static signed int ISP_P2_BufQue_CTRL_FUNC(struct ISP_P2_BUFQUE_STRUCT param)
 				param.callerID, idx);
 			ret =  -EFAULT;
 			return ret;
-		} else if (restTime == -SIG_ERESTARTSYS) {
+		} else if (restTime == -512) {
 			pr_err("be stopped, restime(%d)", restTime);
 			ret =  -EFAULT;
 			return ret;
@@ -6236,7 +6257,7 @@ static signed int ISP_P2_BufQue_CTRL_FUNC(struct ISP_P2_BUFQUE_STRUCT param)
 					param.processID, param.callerID);
 				ret =  -EFAULT;
 				break;
-			} else if (restTime == -SIG_ERESTARTSYS) {
+			} else if (restTime == -512) {
 				pr_err("be stopped, restime(%d)", restTime);
 				ret =  -EFAULT;
 				break;
@@ -6833,12 +6854,14 @@ static signed int ISP_WaitIrq(struct ISP_WAIT_IRQ_STRUCT *WaitIrq)
 	}
 
 	/* check if user is interrupted by system signal */
-	if (Timeout == -SIG_ERESTARTSYS) {
+	if ((Timeout != 0) && (!ISP_GetIRQState(WaitIrq->Type,
+	    WaitIrq->EventInfo.St_type, WaitIrq->EventInfo.UserKey,
+	    WaitIrq->EventInfo.Status))) {
 		pr_info("interrupted by system signal,return value(%d),irq Type/User/Sts(0x%x/%d/0x%x)\n",
 			Timeout, WaitIrq->Type, WaitIrq->EventInfo.UserKey,
 			WaitIrq->EventInfo.Status);
 		/* actually it should be -ERESTARTSYS */
-		Ret = -SIG_ERESTARTSYS;
+		Ret = -512;
 		goto EXIT;
 	} else if (Timeout == 0) { /* timeout */
 		/* Store irqStatus here to redeuce time of spin_lock_irqsave */
@@ -12352,9 +12375,6 @@ static int32_t ISP_PushBufTimestamp(unsigned int module, unsigned int dma_id,
 static int32_t ISP_PopBufTimestamp(unsigned int module, unsigned int dma_id,
 			struct S_START_T *pTstp)
 {
-	if (module > ISP_IRQ_TYPE_INT_CAM_B_ST)
-		return -EFAULT;
-
 	switch (module) {
 	case ISP_IRQ_TYPE_INT_CAM_A_ST:
 	case ISP_IRQ_TYPE_INT_CAM_B_ST:
@@ -12416,9 +12436,6 @@ static int32_t ISP_WaitTimestampReady(unsigned int module, unsigned int dma_id)
 {
 	unsigned int _timeout = 0;
 	unsigned int wait_cnt = 0;
-
-	if (module > ISP_IRQ_TYPE_INT_CAM_B_ST || dma_id >= _cam_max_)
-		return -EFAULT;
 
 	if (IspInfo.TstpQInfo[module].Dmao[dma_id].TotalWrCnt >
 	    IspInfo.TstpQInfo[module].Dmao[dma_id].TotalRdCnt)
@@ -12494,7 +12511,7 @@ static int32_t ISP_CompensateMissingSofTime(enum ISP_DEV_NODE_ENUM reg_module,
 			unsigned int frmPeriod)
 {
 	union FBC_CTRL_2  fbc_ctrl2;
-	unsigned int     delta_wcnt = 0, wridx = 0
+	unsigned int     delta_wcnt = 0, wridx = 0;
 	unsigned int     wridx_prev1 = 0, wridx_prev2 = 0, i = 0;
 	unsigned int     delta_time = 0, max_delta_time = 0;
 	struct S_START_T   time_prev1, time_prev2;
