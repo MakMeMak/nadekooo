@@ -52,7 +52,7 @@ Builds run on GitHub Actions:
 3. Tick the variant(s) — `nadekosu_susfs_oc` is ticked by default, `nadekosu_susfs` is also available — and pick a compiler: `neutron` (default), `geopelia`, `crdroid`, `proton`, `zyc` or `greenforce`.
 4. Download the zip from the run's artifacts.
 
-Telegram notifications are optional. To use them, set the `TELEGRAM_BOT_TOKEN` and `TELEGRAM_GROUP_CHAT_ID` secrets, or untick `notify`.
+Telegram notifications: set the `TELEGRAM_BOT_TOKEN` and `TELEGRAM_GROUP_CHAT_ID` secrets and every build posts its result — the AnyKernel zip on success; on failure the build log plus the error lines.
 
 ## Credits
 
