@@ -6,6 +6,8 @@
 #
 # Both variants ship NadekoSU + SUSFS v2.4.0, -Nadeko-65Hz localversion,
 # widen-charging limits and the nt36xxx touch enhancements.
+# Telegram: one live progress message (edited in place by .github/scripts/tg.sh),
+# replaced at the end by the result message + attached artifact / build log.
 
 name: Build Nadeko Kernel
 
@@ -106,6 +108,10 @@ jobs:
           } >> "$GITHUB_ENV"
 
           echo "oc=$OC defconfig=blossom_defconfig"
+
+          COMMIT_MSG=$(git log -1 --format='%s' 2>/dev/null | cut -c1-70 | sed -e 's/&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>/\&gt;/g')
+          bash .github/scripts/tg.sh "$(printf '🔄 <b>Nadeko Kernel</b> · %s — build started\n<b>Compiler:</b> %s\n<b>Commit:</b> <code>%s</code> %s' \
+            "${TAGS}" "${COMPILER}" "${GITHUB_SHA:0:9}" "${COMMIT_MSG}")"
 
       - name: Install dependencies
         run: |
@@ -337,6 +343,11 @@ jobs:
           done
 
       # ---------- build ----------
+      - name: "Report: compiling"
+        run: |
+          bash .github/scripts/tg.sh "$(printf '🔨 <b>Compiling kernel…</b>\nNadekoSU %s · %s · compiler %s' \
+            "${KSU_TAG#-nsu}" "${VARIANT_TAGS}" "${COMPILER}")"
+
       - name: Build kernel
         run: |
           set -eo pipefail
@@ -361,6 +372,11 @@ jobs:
           make -j"$(nproc)" ${MAKE_ARGS} 2>&1 | tee build.log
 
           echo "B_TIME=$(($(date +%s) - START_TIME))" >> "$GITHUB_ENV"
+
+      - name: "Report: packaging"
+        run: |
+          bash .github/scripts/tg.sh "$(printf '📦 <b>Kernel built</b> — packaging AnyKernel3…\nNadekoSU %s · %s' \
+            "${KSU_TAG#-nsu}" "${VARIANT_TAGS}")"
 
       - name: Get kernel version
         run: |
@@ -498,12 +514,15 @@ jobs:
             fi
             CAPTION+="<b>MD5:</b> <code>${Z_MD5}</code>"$'\n'
             CAPTION+=$'\n'"${FOOTER}"
+            bash .github/scripts/tg.sh "📤 <b>Nadeko Kernel</b> · ${TITLE} — sending build artifact…"
             curl -s -F "chat_id=${GROUP_CHAT_ID}" "${THREAD_ARG[@]}" \
               -F "document=@${ARTIFACT_NAME}.zip" \
               --form-string "caption=${CAPTION}" \
               -F parse_mode=HTML \
               "https://api.telegram.org/bot${BOT_TOKEN}/sendDocument" > /dev/null
+            bash .github/scripts/tg.sh --delete
           else
+            bash .github/scripts/tg.sh "❌ <b>Nadeko Kernel</b> · ${TITLE} — build failed, posting error…"
             CAPTION="❌ <b>Nadeko Kernel</b> · ${TITLE} — <b>build failed</b>"$'\n'
             if [ -n "$FEATURES" ]; then
               CAPTION+="<b>Features:</b> ${FEATURES}"$'\n'
@@ -532,4 +551,5 @@ jobs:
                 -F parse_mode=HTML \
                 "https://api.telegram.org/bot${BOT_TOKEN}/sendMessage" > /dev/null
             fi
+            bash .github/scripts/tg.sh --delete
           fi
