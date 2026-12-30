@@ -5340,9 +5340,9 @@ diff --git a/include/linux/susfs_def.h b/include/linux/susfs_def.h
 +}
 +
 +#define SUSFS_IS_INODE_SUS_MAP(inode) \
-+		inode && inode->i_mapping && \
-+		unlikely(test_bit(AS_FLAGS_SUS_MAP, &inode->i_state)) && \
-+		susfs_is_current_proc_umounted_app()
++		((inode) && (inode)->i_mapping && \
++		 unlikely(test_bit(AS_FLAGS_SUS_MAP, &(inode)->i_state)) && \
++		 susfs_is_current_proc_umounted_app())
 +
 +#define SUSFS_IS_INODE_OPEN_REDIRECT_WITHOUT_UID_CHECK(inode) \
 +		inode && inode->i_mapping && \
