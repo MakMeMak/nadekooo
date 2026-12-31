@@ -69,12 +69,14 @@ static void default_key_dtr(struct dm_target *ti)
 	struct default_key_c *dkc = ti->private;
 	int err;
 
-	if (dkc->dev) {
+	/* Device lookup can succeed before the table or key is valid. */
+	if (dkc->key.crypto_mode != BLK_ENCRYPTION_MODE_INVALID) {
 		err = blk_crypto_evict_key(dkc->dev->bdev->bd_queue, &dkc->key);
 		if (err && err != -ENOKEY)
 			DMWARN("Failed to evict crypto key: %d", err);
-		dm_put_device(ti, dkc->dev);
 	}
+	if (dkc->dev)
+		dm_put_device(ti, dkc->dev);
 	kzfree(dkc->cipher_string);
 	kzfree(dkc);
 }
@@ -99,6 +101,11 @@ static int default_key_ctr_optional(struct dm_target *ti,
 	err = dm_read_arg_group(_args, &as, &opt_params, &ti->error);
 	if (err)
 		return err;
+
+	if (as.argc != opt_params) {
+		ti->error = "Unexpected default-key feature arguments";
+		return -EINVAL;
+	}
 
 	while (opt_params--) {
 		opt_string = dm_shift_arg(&as);
@@ -154,8 +161,13 @@ static int default_key_ctr(struct dm_target *ti, unsigned int argc, char **argv)
 	char dummy;
 	int err;
 
+	/* A vendor ICE table has different key and IV conventions. */
+	if (argc && !strcmp(argv[0], "AES-256-XTS")) {
+		ti->error = "Legacy ICE metadata table requires its vendor driver";
+		return -EOPNOTSUPP;
+	}
 	if (argc < 5) {
-		ti->error = "Not enough arguments";
+		ti->error = "Expected default-key v2 table with IV offset";
 		return -EINVAL;
 	}
 
@@ -233,9 +245,21 @@ static int default_key_ctr(struct dm_target *ti, unsigned int argc, char **argv)
 		goto bad;
 	}
 
-	dkc->max_dun = (dkc->iv_offset + ti->len - 1) >>
+	if (dkc->iv_offset & ((dkc->sector_size >> SECTOR_SHIFT) - 1)) {
+		ti->error = "IV offset is not aligned to sector_size";
+		err = -EINVAL;
+		goto bad;
+	}
+	if (!ti->len || ti->len - 1 > U64_MAX - dkc->iv_offset) {
+		ti->error = "Invalid default-key sector range";
+		err = -EINVAL;
+		goto bad;
+	}
+
+	dkc->max_dun = (dkc->iv_offset + (ti->len - 1)) >>
 		       (dkc->sector_bits - SECTOR_SHIFT);
-	dun_bytes = DIV_ROUND_UP(fls64(dkc->max_dun), 8);
+	/* Even a mapping containing just data unit zero needs a DUN byte. */
+	dun_bytes = max_t(unsigned int, 1, DIV_ROUND_UP(fls64(dkc->max_dun), 8));
 
 	err = blk_crypto_init_key(&dkc->key, raw_key, raw_key_size,
 				  dkc->is_hw_wrapped, cipher->mode_num,

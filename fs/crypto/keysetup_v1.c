@@ -183,6 +183,8 @@ struct fscrypt_direct_key {
 	refcount_t			dk_refcount;
 	const struct fscrypt_mode	*dk_mode;
 	struct fscrypt_prepared_key	dk_key;
+	const struct super_block	*dk_sb;
+	u8				dk_flags;
 	u8				dk_descriptor[FSCRYPT_KEY_DESCRIPTOR_SIZE];
 	u8				dk_raw[FSCRYPT_MAX_KEY_SIZE];
 };
@@ -235,6 +237,11 @@ find_or_insert_direct_key(struct fscrypt_direct_key *to_insert,
 			continue;
 		if (ci->ci_mode != dk->dk_mode)
 			continue;
+		/* Inline keys retain device queues, unit size and DUN width. */
+		if (fscrypt_using_inline_encryption(ci) &&
+		    (dk->dk_sb != ci->ci_inode->i_sb ||
+		     dk->dk_flags != ci->ci_policy.v1.flags))
+			continue;
 		if (!fscrypt_is_key_prepared(&dk->dk_key, ci))
 			continue;
 		if (crypto_memneq(raw_key, dk->dk_raw, ci->ci_mode->keysize))
@@ -269,6 +276,8 @@ fscrypt_get_direct_key(const struct fscrypt_info *ci, const u8 *raw_key)
 		return ERR_PTR(-ENOMEM);
 	refcount_set(&dk->dk_refcount, 1);
 	dk->dk_mode = ci->ci_mode;
+	dk->dk_sb = ci->ci_inode->i_sb;
+	dk->dk_flags = ci->ci_policy.v1.flags;
 	err = fscrypt_prepare_key(&dk->dk_key, raw_key, ci->ci_mode->keysize,
 				  false /*is_hw_wrapped*/, ci);
 	if (err)
@@ -306,8 +315,8 @@ static int setup_v1_file_key_derived(struct fscrypt_info *ci,
 	int err;
 	int i;
 	union {
-		u8 bytes[FSCRYPT_MAX_HW_WRAPPED_KEY_SIZE];
-		u32 words[FSCRYPT_MAX_HW_WRAPPED_KEY_SIZE / sizeof(u32)];
+		u8 bytes[FSCRYPT_MAX_KEY_SIZE];
+		u32 words[FSCRYPT_MAX_KEY_SIZE / sizeof(u32)];
 	} key_new;
 
 	/*Support legacy ice based content encryption mode*/
@@ -328,10 +337,12 @@ static int setup_v1_file_key_derived(struct fscrypt_info *ci,
 			err = fscrypt_do_sha256(raw_master_key,
 						ci->ci_mode->keysize / 2,
 						ino_hash_key.bytes);
+			if (!err)
+				ci->ci_hashed_ino = siphash_1u64(ci->ci_inode->i_ino,
+								 &ino_hash_key.k);
+			memzero_explicit(&ino_hash_key, sizeof(ino_hash_key));
 			if (err)
 				return err;
-			ci->ci_hashed_ino = siphash_1u64(ci->ci_inode->i_ino,
-							 &ino_hash_key.k);
 		}
 
 #if IS_ENABLED(CONFIG_ENABLE_LEGACY_PFK)
@@ -349,15 +360,12 @@ static int setup_v1_file_key_derived(struct fscrypt_info *ci,
 		memcpy(key_new.bytes, raw_master_key, ci->ci_mode->keysize);
 #endif
 
-		for (i = 0; i < ARRAY_SIZE(key_new.words); i++)
+		for (i = 0; i < ci->ci_mode->keysize / sizeof(u32); i++)
 			__cpu_to_be32s(&key_new.words[i]);
 
 		err = setup_v1_file_key_direct(ci, key_new.bytes);
-
-		if (derived_key)
-			kzfree(derived_key);
-
-		return err;
+		memzero_explicit(&key_new, sizeof(key_new));
+		goto out;
 	}
 	/*
 	 * This cannot be a stack buffer because it will be passed to the

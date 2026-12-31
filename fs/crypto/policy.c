@@ -26,23 +26,22 @@
 bool fscrypt_policies_equal(const union fscrypt_policy *policy1,
 			    const union fscrypt_policy *policy2)
 {
-	if (policy1->version != policy2->version)
+	int size = fscrypt_policy_size(policy1);
+
+	if (!size || policy1->version != policy2->version)
 		return false;
 
-	if (fscrypt_policy_contents_mode(policy1) == FSCRYPT_MODE_PRIVATE)
-		return(!memcmp(policy1->v1.master_key_descriptor,
-		       policy2->v1.master_key_descriptor,
-		       FSCRYPT_KEY_DESCRIPTOR_SIZE)) &&
-		      (fscrypt_policy_contents_mode(policy1) ==
-		       fscrypt_policy_contents_mode(policy2)) &&
-		      (fscrypt_policy_fnames_mode(policy1) ==
-		       fscrypt_policy_fnames_mode(policy2)) &&
-		      ((fscrypt_policy_flags(policy1) &
-			~FSCRYPT_POLICY_FLAG_IV_INO_LBLK_32) ==
-		       (fscrypt_policy_flags(policy2) &
-			~FSCRYPT_POLICY_FLAG_IV_INO_LBLK_32));
-	else
-		return !memcmp(policy1, policy2, fscrypt_policy_size(policy1));
+	/* Only legacy v1 ICE children may have the extra F2FS flag. */
+	if (policy1->version == FSCRYPT_POLICY_V1 &&
+	    policy1->v1.contents_encryption_mode == FSCRYPT_MODE_PRIVATE) {
+		struct fscrypt_policy_v1 p1 = policy1->v1;
+		struct fscrypt_policy_v1 p2 = policy2->v1;
+
+		p1.flags &= ~FSCRYPT_POLICY_FLAG_IV_INO_LBLK_32;
+		p2.flags &= ~FSCRYPT_POLICY_FLAG_IV_INO_LBLK_32;
+		return !memcmp(&p1, &p2, sizeof(p1));
+	}
+	return !memcmp(policy1, policy2, size);
 }
 
 static bool fscrypt_valid_enc_modes(u32 contents_mode, u32 filenames_mode)
@@ -244,6 +243,13 @@ static bool fscrypt_supported_v2_policy(const struct fscrypt_policy_v2 *policy,
 bool fscrypt_supported_policy(const union fscrypt_policy *policy_u,
 			      const struct inode *inode)
 {
+	/* Linux fscrypt mode 10 requires an HCTR2 provider and 32-byte IVs. */
+	if (fscrypt_policy_size(policy_u) &&
+	    fscrypt_policy_fnames_mode(policy_u) == 10) {
+		fscrypt_warn(inode, "AES-256-HCTR2 filename encryption is unavailable");
+		return false;
+	}
+
 	switch (policy_u->version) {
 	case FSCRYPT_POLICY_V1:
 		return fscrypt_supported_v1_policy(&policy_u->v1, inode);
@@ -643,19 +649,23 @@ int fscrypt_has_permitted_context(struct inode *parent, struct inode *child)
 }
 EXPORT_SYMBOL(fscrypt_has_permitted_context);
 
-#define SDHCI "sdhci"
-
-static int fscrypt_update_context(union fscrypt_context *ctx,
-						const char *file_system_type)
+/*
+ * Keep the inherited policy when recovery or a ROM omits the legacy
+ * bootdevice argument.  Never infer a different format from a device
+ * alias, and never edit a v2 context through its v1 union member.
+ */
+static void fscrypt_update_context(union fscrypt_context *ctx,
+				   const char *file_system_type)
 {
-	char *boot = "ufs";
+	char *boot = NULL;
 
-	if (!fscrypt_find_storage_type(&boot)) {
-		if (!strcmp(boot, SDHCI) && !strcmp(file_system_type, "f2fs"))
-			ctx->v1.flags |= FSCRYPT_POLICY_FLAG_IV_INO_LBLK_32;
-		return 0;
-	}
-	return -EINVAL;
+	if (ctx->version != FSCRYPT_CONTEXT_V1 ||
+	    ctx->v1.contents_encryption_mode != FSCRYPT_MODE_PRIVATE ||
+	    strcmp(file_system_type, "f2fs"))
+		return;
+
+	if (!fscrypt_find_storage_type(&boot) && boot && !strcmp(boot, "sdhci"))
+		ctx->v1.flags |= FSCRYPT_POLICY_FLAG_IV_INO_LBLK_32;
 }
 
 /**
@@ -689,12 +699,7 @@ int fscrypt_inherit_context(struct inode *parent, struct inode *child,
 		return -EINVAL;
 
 	ctxsize = fscrypt_new_context_from_policy(&ctx, &ci->ci_policy);
-	if (fscrypt_policy_contents_mode(&ci->ci_policy) ==
-	    FSCRYPT_MODE_PRIVATE) {
-		res = fscrypt_update_context(&ctx, file_system_type);
-		if (res)
-			return res;
-	}
+	fscrypt_update_context(&ctx, file_system_type);
 	BUILD_BUG_ON(sizeof(ctx) != FSCRYPT_SET_CONTEXT_MAX_SIZE);
 	res = parent->i_sb->s_cop->set_context(child, &ctx, ctxsize, fs_data);
 	if (res)

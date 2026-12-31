@@ -360,6 +360,7 @@ static int blk_crypto_encrypt_bio(struct bio **bio_ptr)
 	/* Allocate bounce bio for encryption */
 	enc_bio = blk_crypto_clone_bio(src_bio);
 	if (!enc_bio) {
+		err = -ENOMEM;
 		src_bio->bi_status = BLK_STS_RESOURCE;
 		goto out_free_sglists;
 	}
@@ -417,8 +418,9 @@ static int blk_crypto_encrypt_bio(struct bio **bio_ptr)
 			du_filled += n;
 			if (du_filled == data_unit_size) {
 				blk_crypto_dun_to_iv(curr_dun, &iv);
-				if (crypto_wait_req(crypto_skcipher_encrypt(ciph_req),
-						    &wait)) {
+				err = crypto_wait_req(crypto_skcipher_encrypt(ciph_req),
+						      &wait);
+				if (err) {
 					src_bio->bi_status = BLK_STS_IOERR;
 					i++;
 					goto out_free_bounce_pages;
@@ -430,6 +432,7 @@ static int blk_crypto_encrypt_bio(struct bio **bio_ptr)
 		}
 	}
 	if (WARN_ON_ONCE(du_filled != 0)) {
+		err = -EINVAL;
 		src_bio->bi_status = BLK_STS_IOERR;
 		goto out_free_bounce_pages;
 	}

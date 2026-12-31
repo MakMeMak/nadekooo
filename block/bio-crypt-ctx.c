@@ -101,7 +101,8 @@ bool bio_crypt_ctx_compatible(struct bio *b_1, struct bio *b_2)
 
 	if (!bc1)
 		return !bc2;
-	return bc2 && bc1->bc_key == bc2->bc_key;
+	return bc2 && bc1->bc_key == bc2->bc_key &&
+		bc1->is_ext4 == bc2->is_ext4;
 }
 
 /*

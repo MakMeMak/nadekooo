@@ -6013,6 +6013,7 @@ F:	fs/crypto/
 F:	include/linux/fscrypt*.h
 F:	include/uapi/linux/fscrypt.h
 F:	Documentation/filesystems/fscrypt.rst
+F:	tools/testing/selftests/filesystems/fscrypt_compat.c
 
 FSI-ATTACHED I2C DRIVER
 M:	Eddie James <eajames@linux.vnet.ibm.com>

@@ -76,6 +76,7 @@ int blk_crypto_submit_bio(struct bio **bio_ptr)
 
 	if (!IS_ALIGNED(bio->bi_iter.bi_size,
 			bc->bc_key->data_unit_size)) {
+		err = -EINVAL;
 		bio->bi_status = BLK_STS_IOERR;
 		goto out;
 	}
@@ -100,6 +101,19 @@ int blk_crypto_submit_bio(struct bio **bio_ptr)
 		err = bio_crypt_ctx_acquire_keyslot(bc, q->ksm);
 		if (!err)
 			return 0;
+
+		/*
+		 * Legacy ext4 ICE uses the final sector on the MMC path.
+		 * Switching to the logical file DUN after a slot error would
+		 * silently change the on-disk format.  Keys selected for
+		 * software encryption from the outset are unaffected.
+		 */
+		if (bc->is_ext4 || bc->bc_key->is_hw_wrapped) {
+			pr_err_ratelimited("blk-crypto: required keyslot unavailable on %s (%d)\n",
+					   bio->bi_disk->disk_name, err);
+			bio->bi_status = BLK_STS_IOERR;
+			goto out;
+		}
 
 		pr_warn_once("Failed to acquire keyslot for %s (err=%d).  Falling back to crypto API.\n",
 			     bio->bi_disk->disk_name, err);

@@ -122,8 +122,15 @@ static int msdc_prepare_mqr_crypto(struct mmc_host *host,
 	u32 aes_key[8] = {0}, aes_tkey[8] = {0};
 	int err;
 
+	if (slot < 0 || slot >= host->crypto_capabilities.config_count ||
+	    !host->crypto_cfgs || !host->crypto_cap_array)
+		return -EINVAL;
+	if (!(host->crypto_cfgs[slot].config_enable &
+	      MMC_CRYPTO_CONFIGURATION_ENABLE))
+		return -ENOKEY;
+
 	data_unit_size = host->crypto_cfgs[slot].data_unit_size * 512;
-	if (!data_unit_size || data_unit_size > 4096)
+	if (data_unit_size != 512 && data_unit_size != 4096)
 		return -EDOM;
 
 	/* There is only one cap in sw-cqhci */
@@ -137,8 +144,18 @@ static int msdc_prepare_mqr_crypto(struct mmc_host *host,
 	memcpy(aes_tkey,
 	&(host->crypto_cfgs[slot].crypto_key[MMC_CRYPTO_KEY_MAX_SIZE/2]),
 	MMC_CRYPTO_KEY_MAX_SIZE/2);
-	/* low layer set key: key had been set in upper layer */
+	/*
+	 * The software slot is pinned by the bio. Retry a failed register
+	 * readback once, before starting the AES switch or any data DMA.
+	 * Never retry an in-flight switch or evict a referenced slot.
+	 */
 	err = msdc_crypto_program_key(host, aes_key, aes_tkey, aes_config);
+	if (err == -EIO) {
+		err = msdc_crypto_program_key(host, aes_key, aes_tkey, aes_config);
+		if (err)
+			pr_err_ratelimited("msdc%d: AES configuration readback failed\n",
+					   ll_host->id);
+	}
 	memzero_explicit(aes_key, sizeof(aes_key));
 	memzero_explicit(aes_tkey, sizeof(aes_tkey));
 	if (err)

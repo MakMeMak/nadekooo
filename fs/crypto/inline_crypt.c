@@ -42,24 +42,61 @@ static void fscrypt_get_devices(struct super_block *sb, int num_devs,
 		sb->s_cop->get_devices(sb, devs);
 }
 
-#define SDHCI "sdhci"
+/*
+ * Match a whole boot argument.  Never copy a fixed number of bytes past
+ * the end of the command line or search the next argument for "sdhci".
+ */
+static const char *fscrypt_boot_arg(const char *line, const char *name,
+				    size_t *len)
+{
+	size_t prefix = strlen(name);
+
+	while (*line) {
+		size_t n;
+
+		line = skip_spaces(line);
+		n = strcspn(line, " \t\n\r");
+		if (n > prefix && !strncmp(line, name, prefix)) {
+			*len = n - prefix;
+			return line + prefix;
+		}
+		line += n;
+	}
+	return NULL;
+}
 
 int fscrypt_find_storage_type(char **device)
 {
-	char boot[20] = {'\0'};
-	char *match = (char *)strnstr(saved_command_line,
-				      "androidboot.bootdevice=",
-				      strlen(saved_command_line));
-	if (match) {
-		memcpy(boot, (match + strlen("androidboot.bootdevice=")),
-			sizeof(boot) - 1);
+	const char *boot;
+	size_t len;
 
-		if (strnstr(boot, "sdhci", strlen(boot)))
-			*device = SDHCI;
-
+	boot = fscrypt_boot_arg(saved_command_line, "androidboot.bootdevice=",
+				&len);
+	/*
+	 * The original ICE driver inspected just the first 19 bytes. Keep
+	 * that selection for existing files: changing DUN width can switch
+	 * legacy ext4 between logical and physical block numbering.
+	 */
+	if (boot && strnstr(boot, "sdhci", min_t(size_t, len, 19))) {
+		*device = "sdhci";
 		return 0;
 	}
-	return -EINVAL;
+
+	/* New boot labels identify the controller, not the ICE format. */
+	if (!boot)
+		boot = fscrypt_boot_arg(saved_command_line,
+					"androidboot.boot_devices=", &len);
+	if (!boot || memchr(boot, ',', len))
+		return -EINVAL;
+
+	if (strnstr(boot, "msdc", len) || strnstr(boot, "sdhci", len) ||
+	    strnstr(boot, "mmcblk", len))
+		*device = "mmc";
+	else if (strnstr(boot, "ufs", len))
+		*device = "ufs";
+	else
+		return -ENODEV;
+	return 0;
 }
 EXPORT_SYMBOL(fscrypt_find_storage_type);
 
@@ -68,7 +105,7 @@ static unsigned int fscrypt_get_dun_bytes(const struct fscrypt_info *ci)
 	struct super_block *sb = ci->ci_inode->i_sb;
 	unsigned int flags = fscrypt_policy_flags(&ci->ci_policy);
 	int ino_bits = 64, lblk_bits = 64;
-	char *s_type = "ufs";
+	char *s_type;
 
 	if (flags & FSCRYPT_POLICY_FLAG_DIRECT_KEY)
 		return offsetofend(union fscrypt_iv, nonce);
@@ -81,11 +118,13 @@ static unsigned int fscrypt_get_dun_bytes(const struct fscrypt_info *ci)
 
 	if (fscrypt_policy_contents_mode(&ci->ci_policy) ==
 	    FSCRYPT_MODE_PRIVATE) {
-		fscrypt_find_storage_type(&s_type);
-		if (!strcmp(s_type, "sdhci"))
+		if (fscrypt_find_storage_type(&s_type))
+			pr_warn_once("fscrypt: unknown boot device, retaining default ICE DUN width\n");
+		else if (!strcmp(s_type, "sdhci"))
 			return sizeof(__le32);
-		else
-			return sizeof(__le64);
+		else if (!strcmp(s_type, "mmc"))
+			pr_info_once("fscrypt: retaining 64-bit DUNs for unflagged MMC ICE files\n");
+		return sizeof(__le64);
 	}
 
 	/* Default case: IVs are just the file logical block number */
