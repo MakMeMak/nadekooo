@@ -194,7 +194,12 @@ static enum IMGSENSOR_RETURN regulator_init(void *pinstance)
 	}
 
 	regVCAMAF = regulator_get(pdevice, "vldo28");
-	pr_err("[chenxy] regulator_get vldo28 %p\n", regVCAMAF);
+	pr_debug("[chenxy] regulator_get vldo28 %p\n", regVCAMAF);
+	if (IS_ERR(regVCAMAF)) {
+		pr_err("regulator_get vldo28 failed: %ld\n",
+			PTR_ERR(regVCAMAF));
+		regVCAMAF = NULL;
+	}
 
 	pdevice->of_node = pof_node;
 	imgsensor_oc_init();
@@ -237,8 +242,9 @@ static enum IMGSENSOR_RETURN regulator_set(
 	int reg_type_offset;
 	atomic_t             *enable_cnt;
 
-	if(pin == IMGSENSOR_HW_PIN_AFVDD && regVCAMAF != NULL){
-		if (pin_state != IMGSENSOR_HW_PIN_STATE_LEVEL_0) {
+	if (pin == IMGSENSOR_HW_PIN_AFVDD && regVCAMAF != NULL) {
+		if (pin_state > IMGSENSOR_HW_PIN_STATE_LEVEL_0 &&
+		    pin_state < IMGSENSOR_HW_PIN_STATE_LEVEL_HIGH) {
 
 			if (regulator_set_voltage(
 				    regVCAMAF,
@@ -263,7 +269,7 @@ static enum IMGSENSOR_RETURN regulator_set(
 				return IMGSENSOR_RETURN_ERROR;
 			}
 			//atomic_inc(enable_cnt);
-		} else {
+		} else if (pin_state == IMGSENSOR_HW_PIN_STATE_LEVEL_0) {
 			if (regulator_is_enabled(regVCAMAF)) {
 				/*pr_debug("[regulator]%d is enabled\n", pin);*/
 
@@ -275,6 +281,9 @@ static enum IMGSENSOR_RETURN regulator_set(
 				}
 			}
 			//atomic_dec(enable_cnt);
+		} else {
+			pr_err("[regulator]invalid pin_state:%d\n", pin_state);
+			return IMGSENSOR_RETURN_ERROR;
 		}
 	}
 
@@ -298,7 +307,7 @@ static enum IMGSENSOR_RETURN regulator_set(
 		&preg->enable_cnt[sensor_idx][
 			reg_type_offset + pin - IMGSENSOR_HW_PIN_AVDD];
 
-	if (pregulator) {
+	if (pregulator && !IS_ERR(pregulator)) {
 		if (pin_state != IMGSENSOR_HW_PIN_STATE_LEVEL_0) {
 
 			if (regulator_set_voltage(
@@ -389,10 +398,16 @@ static void check_for_regulator_get(struct REGULATOR *preg,
 		preg->pregulator[sensor_index][regulator_index] =
 			regulator_get(pdevice, str_regulator_name);
 
-		if (preg != NULL)
-			regulator_status[sensor_index][regulator_index] = true;
-		else
+		if (IS_ERR_OR_NULL(
+			preg->pregulator[sensor_index][regulator_index])) {
+			if (IS_ERR(
+			preg->pregulator[sensor_index][regulator_index]))
+				preg->pregulator[sensor_index][regulator_index] =
+					NULL;
 			pr_err("get regulator failed.\n");
+		} else {
+			regulator_status[sensor_index][regulator_index] = true;
+		}
 		pdevice->of_node = pof_node;
 	}
 
@@ -420,6 +435,7 @@ static void check_for_regulator_put(struct REGULATOR *preg,
 
 	if (regulator_status[sensor_index][regulator_index] == true) {
 		regulator_put(preg->pregulator[sensor_index][regulator_index]);
+		preg->pregulator[sensor_index][regulator_index] = NULL;
 		regulator_status[sensor_index][regulator_index] = false;
 	}
 

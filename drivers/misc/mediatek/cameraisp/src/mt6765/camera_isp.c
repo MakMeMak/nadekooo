@@ -4138,6 +4138,7 @@ static inline void ISP_Reset(signed int module)
 {
 	/*    unsigned int Reg;*/
 	/*    unsigned int setReg;*/
+	unsigned int loopCnt = 0;
 
 	pr_info("- E.\n");
 
@@ -4173,9 +4174,15 @@ static inline void ISP_Reset(signed int module)
 		ISP_WR32(CAMSV_REG_SW_CTL(module), 0x4); /* SW_RST: 1 */
 		ISP_WR32(CAMSV_REG_SW_CTL(module), 0x0); /* SW_RST: 0 */
 		ISP_WR32(CAMSV_REG_SW_CTL(module), 0x1); /* IMGO_RST_TRIG: 1 */
-		/* Polling IMGO_RST_ST to 1 */
-		while (ISP_RD32(CAMSV_REG_SW_CTL(module)) != 0x3)
-			pr_info("CAMSV resetting... module:%d\n", module);
+		/* Polling IMGO_RST_ST to 1, bail out instead of hanging */
+		while (ISP_RD32(CAMSV_REG_SW_CTL(module)) != 0x3) {
+			if (++loopCnt > 1000) {
+				pr_err("CAMSV reset timeout, module:%d\n",
+					module);
+				break;
+			}
+			udelay(10);
+		}
 
 		ISP_WR32(CAMSV_REG_SW_CTL(module), 0x0); /* IMGO_RST_TRIG: 0 */
 
@@ -4296,8 +4303,7 @@ static signed int ISP_ReadReg(struct ISP_REG_IO_STRUCT *pRegIo)
 		}
 		/* pData++; */
 		/*  */
-		if (((regBase + reg.Addr) < (regBase + PAGE_SIZE))
-			&& ((reg.Addr & 0x3) == 0)) {
+		if ((reg.Addr < PAGE_SIZE) && ((reg.Addr & 0x3) == 0)) {
 			reg.Val = ISP_RD32(regBase + reg.Addr);
 		} else {
 			pr_err("Wrong address(0x%lx)\n",
@@ -4404,7 +4410,7 @@ static signed int ISP_WriteRegToHw(
 				(unsigned long)(pReg[i].Addr),
 				(unsigned int)(pReg[i].Val));
 
-		if (((regBase + pReg[i].Addr) < (regBase + PAGE_SIZE))
+		if ((pReg[i].Addr < PAGE_SIZE)
 			&& ((pReg[i].Addr & 0x3) == 0))
 			ISP_WR32(regBase + pReg[i].Addr, pReg[i].Val);
 		else
@@ -4431,8 +4437,8 @@ static signed int ISP_WriteReg(struct ISP_REG_IO_STRUCT *pRegIo)
 	/* unsigned char* pData = NULL; */
 	struct ISP_REG_STRUCT *pData = NULL;
 
-	if (((pRegIo->Count * sizeof(struct ISP_REG_STRUCT)) > 0xFFFFF000) ||
-		(pRegIo->Count == 0)) {
+	if ((pRegIo->Count == 0) ||
+		(pRegIo->Count > (0xFFFFF000U / sizeof(struct ISP_REG_STRUCT)))) {
 		pr_err("pRegIo->Count error");
 		Ret = -EFAULT;
 		goto EXIT;
@@ -5448,7 +5454,11 @@ enum ISP_P2_BUFQUE_LIST_TAG listTag, signed int idxU)
 	unsigned int property = 0;
 	unsigned int idx = 0;
 
-	if (idxU < 0) {
+	if (idxU < 0 ||
+	    (listTag == ISP_P2_BUFQUE_LIST_TAG_PACKAGE &&
+	     idxU >= _MAX_SUPPORT_P2_PACKAGE_NUM_) ||
+	    (listTag == ISP_P2_BUFQUE_LIST_TAG_UNIT &&
+	     idxU >= _MAX_SUPPORT_P2_FRAME_NUM_)) {
 		pr_info("idxU abnormal error(%d)\n", idxU);
 		return ret;
 	}
@@ -5806,7 +5816,7 @@ static inline unsigned int ISP_P2_BufQue_WaitEventState(
 	switch (type) {
 	case ISP_P2_BUFQUE_MATCH_TYPE_WAITDQ:
 		index = *idx;
-		if (index < 0) {
+		if (index < 0 || index >= _MAX_SUPPORT_P2_FRAME_NUM_) {
 			pr_info("index abnormal error(%d) 1\n", index);
 			return ret;
 		}
@@ -5820,7 +5830,7 @@ static inline unsigned int ISP_P2_BufQue_WaitEventState(
 		break;
 	case ISP_P2_BUFQUE_MATCH_TYPE_WAITFM:
 		index = *idx;
-		if (index < 0) {
+		if (index < 0 || index >= _MAX_SUPPORT_P2_PACKAGE_NUM_) {
 			pr_info("index abnormal error(%d) 2\n", index);
 			return ret;
 		}
@@ -5886,6 +5896,13 @@ static signed int ISP_P2_BufQue_CTRL_FUNC(struct ISP_P2_BUFQUE_STRUCT param)
 	switch (param.ctrl) {
 	/* signal that a specific buffer is enqueued */
 	case ISP_P2_BUFQUE_CTRL_ENQUE_FRAME:
+		if (param.frameNum <= 0 ||
+		    param.frameNum > _MAX_SUPPORT_P2_FRAME_NUM_) {
+			pr_err("pty(%d) frameNum error(%d)\n",
+				property, param.frameNum);
+			ret = -EFAULT;
+			return ret;
+		}
 		spin_lock(&(SpinLock_P2FrameList));
 		/* (1) check the ring buffer list is full or not */
 		if (((P2_FramePack_List_Idx[property].end + 1) %
@@ -6108,6 +6125,8 @@ static signed int ISP_P2_BufQue_CTRL_FUNC(struct ISP_P2_BUFQUE_STRUCT param)
 		break;
 	/* signal that a buffer is dequeued(success) */
 	case ISP_P2_BUFQUE_CTRL_DEQUE_SUCCESS:
+	/* signal that a buffer is dequeued(fail) */
+	case ISP_P2_BUFQUE_CTRL_DEQUE_FAIL:
 		if (IspInfo.DebugMask & ISP_DBG_BUF_CTRL)
 			pr_info("dq cm(%d),pID(0x%x),cID(0x%x)\n",
 				param.ctrl, param.processID, param.callerID);
@@ -6173,10 +6192,6 @@ static signed int ISP_P2_BufQue_CTRL_FUNC(struct ISP_P2_BUFQUE_STRUCT param)
 		 */
 		wake_up_interruptible_all(&P2WaitQueueHead_WaitFrame);
 		wake_up_interruptible_all(&P2WaitQueueHead_WaitDeque);
-		break;
-	/* signal that a buffer is dequeued(fail) */
-	case ISP_P2_BUFQUE_CTRL_DEQUE_FAIL:
-		/* QQ. ASSERT*/
 		break;
 	case ISP_P2_BUFQUE_CTRL_WAIT_FRAME:/* wait for a specific buffer */
 		/* [1]find first match buffer */
@@ -6263,10 +6278,12 @@ static signed int ISP_P2_BufQue_CTRL_FUNC(struct ISP_P2_BUFQUE_STRUCT param)
 				break;
 			}
 			{
-				pr_info(
-				"Dequeue Buffer ok, rT(%d),idx(%d) pty(%d), pID(0x%x),cID(0x%x)\n",
-					restTime, idx, property,
-					param.processID, param.callerID);
+				if (IspInfo.DebugMask & ISP_DBG_BUF_CTRL)
+					pr_info(
+					"Dequeue Buffer ok, rT(%d),idx(%d) pty(%d), pID(0x%x),cID(0x%x)\n",
+						restTime, idx, property,
+						param.processID,
+						param.callerID);
 				spin_lock(&(SpinLock_P2FrameList));
 				ISP_P2_BufQue_Erase(property,
 					ISP_P2_BUFQUE_LIST_TAG_PACKAGE, idx);
@@ -6365,7 +6382,7 @@ static signed int ISP_REGISTER_IRQ_USERKEY(char *userName)
 static signed int ISP_MARK_IRQ(struct ISP_WAIT_IRQ_STRUCT *irqinfo)
 {
 	unsigned long flags;
-	unsigned int idx = my_get_pow_idx(irqinfo->EventInfo.Status);
+	unsigned int idx;
 
 	unsigned long long  sec = 0;
 	unsigned long       usec = 0;
@@ -6389,6 +6406,13 @@ static signed int ISP_MARK_IRQ(struct ISP_WAIT_IRQ_STRUCT *irqinfo)
 			irqinfo->EventInfo.UserKey);
 		return -EFAULT;
 	}
+
+	if (irqinfo->EventInfo.Status == 0) {
+		pr_err("MARK_IRQ: status error(0x%x)",
+			irqinfo->EventInfo.Status);
+		return -EFAULT;
+	}
+	idx = my_get_pow_idx(irqinfo->EventInfo.Status);
 
 	if (irqinfo->EventInfo.St_type == SIGNAL_INT) {
 		/* 1. enable marked flag */
@@ -6566,7 +6590,7 @@ static signed int ISP_FLUSH_IRQ(struct ISP_WAIT_IRQ_STRUCT *irqinfo)
 {
 	unsigned long flags;
 
-	pr_info("type(%d)userKey(%d)St_type(%d)St(0x%x)",
+	pr_debug("type(%d)userKey(%d)St_type(%d)St(0x%x)",
 		irqinfo->Type, irqinfo->EventInfo.UserKey,
 		irqinfo->EventInfo.St_type, irqinfo->EventInfo.Status);
 
@@ -7207,7 +7231,7 @@ static long ISP_ioctl(struct file *pFile, unsigned int Cmd, unsigned long Param)
 			if (wakelock_ctrl == 1) {/* Enable wakelock */
 				if (g_WaitLockCt) {
 					g_WaitLockCt++;
-					pr_info("add wakelock cnt(%d)\n",
+					pr_debug("add wakelock cnt(%d)\n",
 						g_WaitLockCt);
 				} else {
 #ifdef CONFIG_PM_SLEEP
@@ -7216,7 +7240,7 @@ static long ISP_ioctl(struct file *pFile, unsigned int Cmd, unsigned long Param)
 					wake_lock(&isp_wake_lock);
 #endif
 					g_WaitLockCt++;
-					pr_info("wakelock enable!! cnt(%d)\n",
+					pr_debug("wakelock enable!! cnt(%d)\n",
 						g_WaitLockCt);
 				}
 			} else {        /* Disable wakelock */
@@ -7224,7 +7248,7 @@ static long ISP_ioctl(struct file *pFile, unsigned int Cmd, unsigned long Param)
 					g_WaitLockCt--;
 
 				if (g_WaitLockCt)
-					pr_info("subtract wakelock cnt(%d)\n",
+					pr_debug("subtract wakelock cnt(%d)\n",
 						g_WaitLockCt);
 				else {
 #ifdef CONFIG_PM_SLEEP
@@ -7232,7 +7256,7 @@ static long ISP_ioctl(struct file *pFile, unsigned int Cmd, unsigned long Param)
 #else
 					wake_unlock(&isp_wake_lock);
 #endif
-					pr_info("wakelock disable!! cnt(%d)\n",
+					pr_debug("wakelock disable!! cnt(%d)\n",
 						g_WaitLockCt);
 				}
 			}
@@ -7445,7 +7469,7 @@ static long ISP_ioctl(struct file *pFile, unsigned int Cmd, unsigned long Param)
 
 		if (copy_from_user(&ClearIrq, (void *)Param,
 		    sizeof(struct ISP_CLEAR_IRQ_STRUCT)) == 0) {
-			pr_info("ISP_CLEAR_IRQ Type(%d)\n", ClearIrq.Type);
+			pr_debug("ISP_CLEAR_IRQ Type(%d)\n", ClearIrq.Type);
 
 			if ((ClearIrq.Type >= ISP_IRQ_TYPE_AMOUNT) ||
 			    (ClearIrq.Type < 0)) {
@@ -7965,7 +7989,7 @@ static long ISP_ioctl(struct file *pFile, unsigned int Cmd, unsigned long Param)
 					else
 						ISP_WR32(CAMSV_REG_TG_VF_CON(
 						    ISP_CAMSV1_IDX), (vf+0x1));
-					module = ISP_IRQ_TYPE_INT_CAMSV_0_ST;
+					module = ISP_IRQ_TYPE_INT_CAMSV_1_ST;
 					break;
 				case ISP_CAMSV2_IDX:
 					pr_info("CAMSV_2 viewFinder is ON\n");
@@ -8038,13 +8062,14 @@ static long ISP_ioctl(struct file *pFile, unsigned int Cmd, unsigned long Param)
 				default:
 					pr_err("unsupported module:0x%x\n",
 						DebugFlag[1]);
-					break;
+					goto camsv_vf_done;
 				}
 				pstRTBuf[module]->ring_buf[_camsv_imgo_].active
 					= ((cam_dmao & 0x10) ?
 					  (MTRUE) : (MFALSE));
 				/*reset 1st sof flag when vf is enabled*/
 				g1stSof[module] = MTRUE;
+camsv_vf_done:
 				break;
 			}
 			case 10: {
@@ -8141,7 +8166,7 @@ static long ISP_ioctl(struct file *pFile, unsigned int Cmd, unsigned long Param)
 			struct S_START_T *pTstp = NULL;
 
 			#if (TIMESTAMP_QUEUE_EN == 1)
-			struct S_START_T tstp;
+			struct S_START_T tstp = {0, 0};
 			unsigned int dma_id = DebugFlag[1];
 
 			if (_cam_max_ == DebugFlag[1]) {
@@ -8156,9 +8181,10 @@ static long ISP_ioctl(struct file *pFile, unsigned int Cmd, unsigned long Param)
 			case ISP_IRQ_TYPE_INT_CAM_B_ST:
 				pTstp = &tstp;
 
-				if (ISP_PopBufTimestamp(DebugFlag[0], dma_id,
-				    pTstp) != 0)
-					pr_err("Get Buf sof timestamp fail");
+				Ret = ISP_PopBufTimestamp(DebugFlag[0], dma_id,
+				    pTstp);
+				if (Ret != 0)
+					pr_err("Get Buf sof timestamp fail\n");
 
 				break;
 			case ISP_IRQ_TYPE_INT_CAMSV_0_ST:
@@ -8217,6 +8243,13 @@ static long ISP_ioctl(struct file *pFile, unsigned int Cmd, unsigned long Param)
 			unsigned long long reg_trans_Time;
 			unsigned long long sum;
 
+			if (copy_from_user(hwTickCnt_ccu_direct,
+			    (void *)Param, sizeof(hwTickCnt_ccu_direct)) != 0) {
+				pr_err("copy_from_user failed\n");
+				Ret = -EFAULT;
+				break;
+			}
+
 			sum =
 			(unsigned long long)hwTickCnt_ccu_direct[0] +
 			((unsigned long long)hwTickCnt_ccu_direct[1]<<32);
@@ -8270,20 +8303,20 @@ static long ISP_ioctl(struct file *pFile, unsigned int Cmd, unsigned long Param)
 #else
 	case ISP_DFS_CTRL:
 		{
-			static unsigned int camsys_qos;
+			static int camsys_qos;
 			unsigned int dfs_ctrl;
 
 			if (copy_from_user(&dfs_ctrl, (void *)Param,
 			    sizeof(unsigned int)) == 0) {
 				if (dfs_ctrl == MTRUE) {
-					if (++camsys_qos == 1) {
+					if (camsys_qos++ == 0) {
 						mtk_pm_qos_add_request(
 						  &isp_qos, PM_QOS_CAM_FREQ, 0);
 						pr_debug(
 						  "CAMSYS PMQoS turn on");
 					}
 				} else {
-					if (--camsys_qos == 0) {
+					if (camsys_qos > 0 && --camsys_qos == 0) {
 						mtk_pm_qos_remove_request(
 						  &isp_qos);
 						pr_debug(
@@ -8316,6 +8349,8 @@ static long ISP_ioctl(struct file *pFile, unsigned int Cmd, unsigned long Param)
 			int result = 0;
 			u64 freq_steps[ISP_CLK_LEVEL_CNT] = {0};
 
+			memset(&ispclks, 0, sizeof(ispclks));
+
 			/* Call mmdvfs_qos_get_freq_steps
 			 * to get supported frequency
 			 */
@@ -8330,7 +8365,8 @@ static long ISP_ioctl(struct file *pFile, unsigned int Cmd, unsigned long Param)
 				break;
 			}
 
-			if (ispclks.clklevelcnt > ISP_CLK_LEVEL_CNT) {
+			if (ispclks.clklevelcnt == 0 ||
+			    ispclks.clklevelcnt > ISP_CLK_LEVEL_CNT) {
 			pr_err("clklevelcnt is exceeded");
 				Ret = -EFAULT;
 				break;
@@ -8514,9 +8550,15 @@ static long ISP_ioctl(struct file *pFile, unsigned int Cmd, unsigned long Param)
 				if (ptbl->pIonFd[jump + i] == IonNode.memID)
 					break;
 			}
-			spin_unlock(&(ptbl->pLock[IonNode.dmaPort]));
-			/* */
 			if (i < _ion_keep_max_) {
+				/* User might allocate a big memory
+				 * and divid it into many buffers,
+				 * the ion FD of these buffers is the same,
+				 * so we must check there has no users take
+				 * this memory
+				 */
+				ptbl->pIonCt[jump + i]++;
+				spin_unlock(&(ptbl->pLock[IonNode.dmaPort]));
 				if (IspInfo.DebugMask & ISP_DBG_ION_CTRL) {
 					pr_info(
 						"ion_import: already exist: dev(%d)dma(%d)i(%d)fd(%d)Hnd(0x%p)\n",
@@ -8525,16 +8567,9 @@ static long ISP_ioctl(struct file *pFile, unsigned int Cmd, unsigned long Param)
 						IonNode.memID,
 						ptbl->pIonHnd[jump + i]);
 				}
-				/* User might allocate a big memory
-				 * and divid it into many buffers,
-				 * the ion FD of these buffers is the same,
-				 * so we must check there has no users take
-				 * this memory
-				 */
-				ptbl->pIonCt[jump + i]++;
-
 				break;
 			}
+			spin_unlock(&(ptbl->pLock[IonNode.dmaPort]));
 			/* */
 			handle = ISP_ion_import_handle(
 					pIon_client, IonNode.memID);
@@ -8544,6 +8579,27 @@ static long ISP_ioctl(struct file *pFile, unsigned int Cmd, unsigned long Param)
 			}
 			/* */
 			spin_lock(&(ptbl->pLock[IonNode.dmaPort]));
+			/* Re-check under the lock: another import may have
+			 * inserted the same fd while the lock was dropped.
+			 */
+			for (i = 0; i < _ion_keep_max_; i++) {
+				if (ptbl->pIonFd[jump + i] == IonNode.memID)
+					break;
+			}
+			if (i < _ion_keep_max_) {
+				ptbl->pIonCt[jump + i]++;
+				spin_unlock(&(ptbl->pLock[IonNode.dmaPort]));
+				/* release the extra reference we just took */
+				ISP_ion_free_handle(pIon_client, handle);
+				if (IspInfo.DebugMask & ISP_DBG_ION_CTRL) {
+					pr_info(
+						"ion_import: already exist: dev(%d)dma(%d)i(%d)fd(%d)\n",
+						IonNode.devNode,
+						IonNode.dmaPort, i,
+						IonNode.memID);
+				}
+				break;
+			}
 			/* User might allocate a big memory
 			 * and divid it into many buffers,
 			 * the ion FD of these buffers is the same,
@@ -9386,17 +9442,14 @@ static signed int ISP_open(
 	pFile->private_data = kmalloc(sizeof(struct ISP_USER_INFO_STRUCT),
 		GFP_ATOMIC);
 	if (pFile->private_data == NULL) {
-		/* //mark for checkpatch, unnecessart msg
-		 *pr_notice(
-		 *"ERROR: kmalloc failed, (process, pid, tgid)=(%s, %d, %d)\n",
-		 *current->comm, current->pid, current->tgid);
-		 */
-		Ret = -ENOMEM;
-	} else {
-		pUserInfo = (struct ISP_USER_INFO_STRUCT *)pFile->private_data;
-		pUserInfo->Pid = current->pid;
-		pUserInfo->Tid = current->tgid;
+		spin_unlock(&(IspInfo.SpinLockIspRef));
+		mutex_unlock(&gDipMutex);
+		pr_err("kmalloc private_data failed\n");
+		return -ENOMEM;
 	}
+	pUserInfo = (struct ISP_USER_INFO_STRUCT *)pFile->private_data;
+	pUserInfo->Pid = current->pid;
+	pUserInfo->Tid = current->tgid;
 	/*  */
 	if (IspInfo.UserCount > 0) {
 		IspInfo.UserCount++;
@@ -9575,6 +9628,16 @@ pr_info("- E. register IRQ: done\n");
 	/* reset backup regs*/
 	memset(g_BkReg, 0, sizeof(struct _isp_bk_reg_t) * ISP_IRQ_TYPE_AMOUNT);
 
+#if (TIMESTAMP_QUEUE_EN == 1)
+	/* do not carry timestamps over from a previous session */
+	memset(&IspInfo.TstpQInfo, 0, sizeof(IspInfo.TstpQInfo));
+	memset(gSTime, 0, sizeof(gSTime));
+	for (i = 0; i < ISP_IRQ_TYPE_AMOUNT; i++) {
+		g1stSwP1Done[i] = MTRUE;
+		gPrevSofTimestp[i] = 0;
+	}
+#endif
+
 #ifdef ENABLE_KEEP_ION_HANDLE
 	/* create ion client*/
 	ISP_ion_init();
@@ -9590,22 +9653,26 @@ EXIT:
 			kfree(IspInfo.BufInfo.Read.pData);
 			IspInfo.BufInfo.Read.pData = NULL;
 		}
+		spin_lock(&(IspInfo.SpinLockIspRef));
+		if (IspInfo.UserCount > 0)
+			IspInfo.UserCount--;
+		spin_unlock(&(IspInfo.SpinLockIspRef));
 	} else {
 		/* Enable clock */
 		ISP_EnableClock(MTRUE);
-	}
-	/*  */
-	if (g_WaitLockCt) {
-		g_WaitLockCt++;
-		pr_info("add wakelock cnt(%d)\n", g_WaitLockCt);
-	} else {
+		/*  */
+		if (g_WaitLockCt) {
+			g_WaitLockCt++;
+			pr_debug("add wakelock cnt(%d)\n", g_WaitLockCt);
+		} else {
 #ifdef CONFIG_PM_WAKELOCKS
-		__pm_stay_awake(isp_wake_lock);
+			__pm_stay_awake(isp_wake_lock);
 #else
-		wake_lock(&isp_wake_lock);
+			wake_lock(&isp_wake_lock);
 #endif
-		g_WaitLockCt++;
-		pr_info("wakelock enable!! cnt(%d)\n", g_WaitLockCt);
+			g_WaitLockCt++;
+			pr_debug("wakelock enable!! cnt(%d)\n", g_WaitLockCt);
+		}
 	}
 	/*  */
 	mutex_unlock(&gDipMutex);
@@ -9625,7 +9692,7 @@ static inline void ISP_StopHW(signed int module)
 	signed int ret = 0;
 	struct ISP_WAIT_IRQ_STRUCT waitirq;
 	unsigned long long  sec = 0, usec = 0, m_sec = 0, m_usec = 0;
-	unsigned long long  timeoutMs = 500000000;/*500ms*/
+	unsigned long long  timeoutMs = 500;/*500ms*/
 	char moduleName[128];
 
 	if (module == ISP_CAM_A_IDX)
@@ -9689,7 +9756,8 @@ static inline void ISP_StopHW(signed int module)
 			do_div(sec, 1000); /* sec */
 			usec = do_div(sec, 1000000); /* sec and usec */
 			/* wait time>timeoutMs, break */
-			if ((sec  - m_sec) > timeoutMs) {
+			if (((sec - m_sec) * 1000) +
+			    ((long)usec - (long)m_usec) / 1000 > timeoutMs) {
 				pr_info("%s: wait SW idle timeout\n",
 					moduleName);
 				break;
@@ -10461,9 +10529,11 @@ static signed int ISP_remove(struct platform_device *pDev)
 	ISP_UnregCharDev();
 
 	/* Release IRQ */
-	disable_irq(IspInfo.IrqNum);
 	IrqNum = platform_get_irq(pDev, 0);
-	free_irq(IrqNum, NULL);
+	if (IrqNum > 0) {
+		disable_irq(IrqNum);
+		free_irq(IrqNum, NULL);
+	}
 
 	/* kill tasklet */
 	for (i = 0; i < ISP_IRQ_TYPE_AMOUNT; i++)
@@ -12375,6 +12445,9 @@ static int32_t ISP_PushBufTimestamp(unsigned int module, unsigned int dma_id,
 static int32_t ISP_PopBufTimestamp(unsigned int module, unsigned int dma_id,
 			struct S_START_T *pTstp)
 {
+	unsigned long flags;
+	struct S_START_T tstp = {0, 0};
+
 	switch (module) {
 	case ISP_IRQ_TYPE_INT_CAM_A_ST:
 	case ISP_IRQ_TYPE_INT_CAM_B_ST:
@@ -12416,9 +12489,14 @@ static int32_t ISP_PopBufTimestamp(unsigned int module, unsigned int dma_id,
 		return -EFAULT;
 	}
 
-	if (pTstp)
-		*pTstp = IspInfo.TstpQInfo[module].Dmao[dma_id].
-			TimeQue[IspInfo.TstpQInfo[module].Dmao[dma_id].RdIndex];
+	spin_lock_irqsave(&(IspInfo.SpinLockIrq[module]), flags);
+	if (IspInfo.TstpQInfo[module].Dmao[dma_id].TotalWrCnt <=
+	    IspInfo.TstpQInfo[module].Dmao[dma_id].TotalRdCnt) {
+		spin_unlock_irqrestore(&(IspInfo.SpinLockIrq[module]), flags);
+		return -ENODATA;
+	}
+	tstp = IspInfo.TstpQInfo[module].Dmao[dma_id].
+		TimeQue[IspInfo.TstpQInfo[module].Dmao[dma_id].RdIndex];
 
 	if (IspInfo.TstpQInfo[module].Dmao[dma_id].RdIndex >=
 	    (ISP_TIMESTPQ_DEPTH-1))
@@ -12427,6 +12505,10 @@ static int32_t ISP_PopBufTimestamp(unsigned int module, unsigned int dma_id,
 		IspInfo.TstpQInfo[module].Dmao[dma_id].RdIndex++;
 
 	IspInfo.TstpQInfo[module].Dmao[dma_id].TotalRdCnt++;
+	spin_unlock_irqrestore(&(IspInfo.SpinLockIrq[module]), flags);
+
+	if (pTstp)
+		*pTstp = tstp;
 
 	return 0;
 }
@@ -12437,11 +12519,16 @@ static int32_t ISP_WaitTimestampReady(unsigned int module, unsigned int dma_id)
 	unsigned int _timeout = 0;
 	unsigned int wait_cnt = 0;
 
+	if (module >= ISP_IRQ_TYPE_AMOUNT || dma_id >= _cam_max_) {
+		pr_err("invalid module(%u) or dma(%u)\n", module, dma_id);
+		return -EINVAL;
+	}
+
 	if (IspInfo.TstpQInfo[module].Dmao[dma_id].TotalWrCnt >
 	    IspInfo.TstpQInfo[module].Dmao[dma_id].TotalRdCnt)
 		return 0;
 
-	pr_info("Wait module:%d dma:%d timestamp ready W/R:%d/%d\n",
+	pr_debug("Wait module:%d dma:%d timestamp ready W/R:%d/%d\n",
 	    module, dma_id,
 	    (unsigned int)IspInfo.TstpQInfo[module].Dmao[dma_id].TotalWrCnt,
 	    (unsigned int)IspInfo.TstpQInfo[module].Dmao[dma_id].TotalRdCnt);

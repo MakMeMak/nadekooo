@@ -439,40 +439,46 @@ static const struct file_operations fcamera_proc_fops_status = {
 	.owner = THIS_MODULE,
 	.open = imgsensor_proc_status_open,
 	.read = seq_read,
+	.release = single_release,
 };
 
 static const struct file_operations fcamera_proc_fops1 = {
 	.owner = THIS_MODULE,
 	.open = proc_camera_info_open,
 	.read = seq_read,
+	.release = single_release,
 };
 
 static const struct file_operations fcamera_proc_fops = {
 	.owner = THIS_MODULE,
 	.read = seq_read,
 	.open = proc_camsensor_open,
-	.write = CAMERA_HW_Reg_Debug
+	.write = CAMERA_HW_Reg_Debug,
+	.release = single_release,
 };
 
 static const struct file_operations fcamera_proc_fops2 = {
 	.owner = THIS_MODULE,
 	.read = seq_read,
 	.open = proc_camsensor_open,
-	.write = CAMERA_HW_Reg_Debug2
+	.write = CAMERA_HW_Reg_Debug2,
+	.release = single_release,
 };
 
 static const struct file_operations fcamera_proc_fops3 = {
 	.owner = THIS_MODULE,
 	.read = seq_read,
 	.open = proc_camsensor_open,
-	.write = CAMERA_HW_Reg_Debug3
+	.write = CAMERA_HW_Reg_Debug3,
+	.release = single_release,
 };
 
 static const struct file_operations fcamera_proc_fops4 = {
 	.owner = THIS_MODULE,
 	.read = seq_read,
 	.open = proc_camsensor_open,
-	.write = CAMERA_HW_Reg_Debug4
+	.write = CAMERA_HW_Reg_Debug4,
+	.release = single_release,
 };
 
 
@@ -480,7 +486,8 @@ static const struct file_operations fcamera_proc_fops_set_pdaf_type = {
 	.owner = THIS_MODULE,
 	.open = proc_SensorType_open,
 	.read = seq_read,
-	.write = proc_SensorType_write
+	.write = proc_SensorType_write,
+	.release = single_release,
 };
 
 

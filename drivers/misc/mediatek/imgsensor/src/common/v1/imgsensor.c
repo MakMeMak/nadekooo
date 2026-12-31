@@ -867,10 +867,15 @@ static inline int adopt_CAMERA_HW_GetInfo2(void *pBuf)
 
 	pSensorInfo = kzalloc(sizeof(ACDK_SENSOR_INFO2_STRUCT), GFP_KERNEL);
 
-	if (pConfig == NULL ||
+	if (pInfo == NULL ||
+		pConfig == NULL ||
+		pInfo1 == NULL ||
 		pConfig1 == NULL ||
+		pInfo2 == NULL ||
 		pConfig2 == NULL ||
+		pInfo3 == NULL ||
 		pConfig3 == NULL ||
+		pInfo4 == NULL ||
 		pConfig4 == NULL ||
 		pSensorInfo == NULL ||
 		psensorResolution == NULL) {
@@ -1293,6 +1298,7 @@ static inline int check_length_of_para(
 	case SENSOR_FEATURE_SET_DUAL_GAIN:
 	case SENSOR_FEATURE_SET_YUV_CMD:
 	case SENSOR_FEATURE_GET_AE_AWB_LOCK_INFO:
+	case SENSOR_FEATURE_AUTOTEST_CMD:
 	case SENSOR_FEATURE_SET_MAX_FRAME_RATE_BY_SCENARIO:
 	case SENSOR_FEATURE_GET_DEFAULT_FRAME_RATE_BY_SCENARIO:
 	case SENSOR_FEATURE_GET_CROP_INFO:
@@ -1431,11 +1437,17 @@ static inline int adopt_CAMERA_HW_FeatureControl(void *pBuf)
 		if (ret != 0)
 			return ret;
 
-		pFeaturePara = kmalloc(FeatureParaLen, GFP_KERNEL);
+		/* sensor drivers read feature data as u64; keep at least
+		 * 8 bytes allocated so short 32-bit parameters are safe
+		 */
+		pFeaturePara = kmalloc(FeatureParaLen < sizeof(unsigned long long) ?
+			sizeof(unsigned long long) : FeatureParaLen, GFP_KERNEL);
 		if (pFeaturePara == NULL)
 			return -ENOMEM;
 
-		memset(pFeaturePara, 0x0, FeatureParaLen);
+		memset(pFeaturePara, 0x0,
+			FeatureParaLen < sizeof(unsigned long long) ?
+			sizeof(unsigned long long) : FeatureParaLen);
 	}
 
 	/* copy from user */

@@ -269,8 +269,10 @@ static long AF_SetMotorName(__user struct stAF_MotorName *pstMotorName)
 	struct stAF_MotorName stMotorName;
 
 	if (copy_from_user(&stMotorName, pstMotorName,
-			   sizeof(struct stAF_MotorName)))
-		LOG_INF("copy to user failed when getting motor information\n");
+			   sizeof(struct stAF_MotorName))) {
+		LOG_INF("copy from user failed when getting motor information\n");
+		return -EFAULT;
+	}
 
 	stMotorName.uMotorName[sizeof(stMotorName.uMotorName) - 1] = '\0';
 
@@ -407,8 +409,10 @@ static long AF_Ioctl(struct file *a_pstFile, unsigned int a_u4Command,
 			(__user struct stAF_MotorName *)a_u4Param;
 
 	if (copy_from_user(&stMotorName, pstMotorName,
-			   sizeof(struct stAF_MotorName)))
-		LOG_INF("copy to user failed when getting motor information\n");
+			   sizeof(struct stAF_MotorName))) {
+		LOG_INF("copy from user failed when getting motor information\n");
+		return -EFAULT;
+	}
 
 	stMotorName.uMotorName[sizeof(stMotorName.uMotorName) - 1] = '\0';
 
@@ -491,18 +495,16 @@ static long AF_Ioctl(struct file *a_pstFile, unsigned int a_u4Command,
 
 	case AFIOC_X_CTRLPARA:
 		if (AF_ControlParam(a_u4Param) <= 0) {
-			if (g_pstAF_CurDrv)
+			if (g_pstAF_CurDrv && g_pstAF_CurDrv->pAF_Ioctl)
 				i4RetValue = g_pstAF_CurDrv->pAF_Ioctl(
 					a_pstFile, a_u4Command, a_u4Param);
 		}
 		break;
 
 	default:
-		if (g_pstAF_CurDrv) {
-			if (g_pstAF_CurDrv->pAF_Ioctl)
-				i4RetValue = g_pstAF_CurDrv->pAF_Ioctl(
-					a_pstFile, a_u4Command, a_u4Param);
-		}
+		if (g_pstAF_CurDrv && g_pstAF_CurDrv->pAF_Ioctl)
+			i4RetValue = g_pstAF_CurDrv->pAF_Ioctl(
+				a_pstFile, a_u4Command, a_u4Param);
 		break;
 	}
 

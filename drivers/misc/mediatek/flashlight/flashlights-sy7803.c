@@ -102,6 +102,7 @@ static int sy7803_pinctrl_init(struct platform_device *pdev)
 	if (IS_ERR(sy7803_pinctrl)) {
 		PK_ERR("Failed to get flashlight pinctrl.\n");
 		ret = PTR_ERR(sy7803_pinctrl);
+		return ret;
 	}
 
 	/*  Flashlight pin initialization */
@@ -258,6 +259,12 @@ static enum hrtimer_restart sy7803_timer_func(struct hrtimer *timer)
 	return HRTIMER_NORESTART;
 }
 
+static void sy7803_cancel_pending(void)
+{
+	hrtimer_cancel(&sy7803_timer);
+	cancel_work_sync(&sy7803_work);
+}
+
 
 /******************************************************************************
  * Flashlight operations
@@ -299,8 +306,9 @@ static int sy7803_ioctl(unsigned int cmd, unsigned long arg)
 			}
 			sy7803_enable();
 		} else {
-			sy7803_disable();
 			hrtimer_cancel(&sy7803_timer);
+			cancel_work_sync(&sy7803_work);
+			sy7803_disable();
 		}
 		break;
 	default:
@@ -337,8 +345,10 @@ static int sy7803_set_driver(int set)
 		PK_DBG("Set driver: %d\n", use_count);
 	} else {
 		use_count--;
-		if (!use_count)
+		if (!use_count) {
+			sy7803_cancel_pending();
 			ret = sy7803_uninit();
+		}
 		if (use_count < 0)
 			use_count = 0;
 		PK_DBG("Unset driver: %d\n", use_count);
@@ -355,6 +365,7 @@ static ssize_t sy7803_strobe_store(struct flashlight_arg arg)
 	sy7803_timeout_ms = 0;
 	sy7803_enable();
 	msleep(arg.dur);
+	sy7803_cancel_pending();
 	sy7803_disable();
 	sy7803_set_driver(0);
 
@@ -558,8 +569,8 @@ static int sy7803_remove(struct platform_device *pdev)
 	else
 		flashlight_dev_unregister(SY7803_NAME);
 
-	/* flush work queue */
-	flush_work(&sy7803_work);
+	/* cancel timer and flush work queue */
+	sy7803_cancel_pending();
 
 	PK_DBG("Remove done.\n");
 
