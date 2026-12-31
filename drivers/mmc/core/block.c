@@ -2273,6 +2273,9 @@ static int mmc_blk_mq_issue_rw_rq(struct mmc_queue *mq,
 	mqrq->brq.mrq.done = mmc_blk_mq_req_done;
 
 	mmc_pre_req(host, &mqrq->brq.mrq);
+	err = mqrq->brq.data.error;
+	if (err)
+		goto out_post_req;
 
 	err = mmc_blk_rw_wait(mq, &prev_req);
 	if (err)
@@ -2299,6 +2302,17 @@ out_post_req:
 }
 #ifdef CONFIG_MTK_EMMC_CQ_SUPPORT
 
+static void mmc_blk_swcq_put_slot(struct mmc_queue *mq, struct mmc_host *host,
+				  int index)
+{
+	host->areq_que[index] = NULL;
+	mq->mqrq[index].req = NULL;
+	/* Publish cleared pointers before making this task ID reusable. */
+	atomic_set_release(&mq->mqrq[index].index, 0);
+	if (atomic_dec_and_test(&host->areq_cnt))
+		wake_up_interruptible(&host->cmp_que);
+}
+
 int mmc_blk_end_queued_req(struct mmc_host *host,
 	struct mmc_async_req *areq_active, int index)
 {
@@ -2312,23 +2326,13 @@ int mmc_blk_end_queued_req(struct mmc_host *host,
 	brq = &mq_rq->brq;
 	req = mmc_queue_req_to_req(mq_rq);
 	mq = req->q->queuedata;
-	host->areq_que[index] = NULL;
-	/* make sure host->areq_que[index] clear earlier than atomic_set(&mq->mqrq[index].index
-	 * which maybe caused by cpu out of order execution or C compiler optimization.
-	 * Otherwise, there is a competition risk at  mmc_blk_swcq_issue_rw_rq :
-	 * "card->host->areq_que[atomic_read(&mqrq->index) - 1] = new_areq;"
-	 */
-	mb();
-	/* SWCQ handles retryable transfer errors before reaching here. */
-	if (brq->data.error)
+	/* A completed DMA alone does not confirm that the card wrote data. */
+	if (brq->data.error) {
+		brq->data.bytes_xfered = 0;
 		mq_rq->retries = MMC_NO_RETRIES;
+	}
 	mmc_blk_mq_post_req(mq, req);
-	mq->mqrq[index].req = NULL;
-	atomic_set(&mq->mqrq[index].index, 0);
-	atomic_dec(&host->areq_cnt);
-
-	if (atomic_read(&host->areq_cnt) == 0)
-		wake_up_interruptible(&host->cmp_que);
+	mmc_blk_swcq_put_slot(mq, host, index);
 
 	return 0;
 }
@@ -2340,7 +2344,7 @@ static int mmc_get_cmdq_index(struct mmc_queue *mq)
 
 	/* cmdq should be enabled when calling this function */
 	for (i = 0; i < mq->card->ext_csd.cmdq_depth; i++) {
-		if (!atomic_read(&mq->mqrq[i].index))
+		if (!atomic_read_acquire(&mq->mqrq[i].index))
 			break;
 	}
 	return i;
@@ -2351,36 +2355,40 @@ static int mmc_blk_swcq_issue_rw_rq(struct mmc_queue *mq,
 {
 	struct mmc_queue_req *mqrq = req_to_mmc_queue_req(req);
 	struct mmc_host *host = mq->card->host;
-	int err = 0;
-	int index = 0;
 	struct mmc_async_req *new_areq = &mqrq->areq;
 	struct mmc_card *card = mq->card;
+	int index, err;
 
-	if (atomic_read(&host->areq_cnt) < card->ext_csd.cmdq_depth)
-		index = mmc_get_cmdq_index(mq);
-	else
+	if (!card->ext_csd.cmdq_depth ||
+	    card->ext_csd.cmdq_depth > EMMC_MAX_QUEUE_DEPTH)
+		return -EIO;
+	if (atomic_read(&host->areq_cnt) >= card->ext_csd.cmdq_depth)
+		return -EBUSY;
+
+	index = mmc_get_cmdq_index(mq);
+	if (index >= card->ext_csd.cmdq_depth)
 		return -EBUSY;
 
 	mq->mqrq[index].req = req;
 	atomic_set(&mqrq->index, index + 1);
 	atomic_set(&mq->mqrq[index].index, index + 1);
-	atomic_inc(&card->host->areq_cnt);
+	atomic_inc(&host->areq_cnt);
 
 	mmc_blk_rw_rq_prep(mqrq, mq->card, 0, mq);
 
-	new_areq->mrq_que->done =  mmc_wait_cmdq_done;
+	new_areq->mrq_que->done = mmc_wait_cmdq_done;
 	new_areq->mrq_que->host = host;
-	card->host->areq_que[atomic_read(&mqrq->index) - 1] = new_areq;
+	host->areq_que[index] = new_areq;
 
 	mmc_pre_req(host, new_areq->mrq);
-	err = mmc_start_request(host, new_areq->mrq_que);
-
-	/* Release re-tuning here where there is no synchronization required */
-	if (err || mmc_host_done_complete(host))
-		mmc_retune_release(host);
-
-	if (err)
-		mmc_post_req(host, &mqrq->brq.mrq, err);
+	err = mqrq->brq.data.error;
+	if (!err)
+		err = mmc_start_request(host, new_areq->mrq_que);
+	if (err) {
+		mmc_post_req(host, new_areq->mrq, err);
+		atomic_set(&mqrq->index, 0);
+		mmc_blk_swcq_put_slot(mq, host, index);
+	}
 
 	return err;
 }

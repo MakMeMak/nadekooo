@@ -65,9 +65,10 @@ static mempool_t *bio_fallback_crypt_ctx_pool;
  */
 static DEFINE_MUTEX(tfms_init_lock);
 static bool tfms_inited[BLK_ENCRYPTION_MODE_MAX];
+/* One staging transform per mode, serialized by the KSM write lock. */
+static struct crypto_skcipher *staging_tfms[BLK_ENCRYPTION_MODE_MAX];
 
 static struct blk_crypto_keyslot {
-	struct crypto_skcipher *tfm;
 	enum blk_crypto_mode_num crypto_mode;
 	struct crypto_skcipher *tfms[BLK_ENCRYPTION_MODE_MAX];
 } *blk_crypto_keyslots;
@@ -111,20 +112,24 @@ static int blk_crypto_keyslot_program(struct keyslot_manager *ksm,
 	const enum blk_crypto_mode_num crypto_mode = key->crypto_mode;
 	int err;
 
-	if (crypto_mode != slotp->crypto_mode &&
-	    slotp->crypto_mode != BLK_ENCRYPTION_MODE_INVALID) {
-		blk_crypto_evict_keyslot(slot);
-	}
-
-	if (!slotp->tfms[crypto_mode])
+	/*
+	 * KSM retains the old cache entry on failure. A failed setkey can
+	 * destroy a transform, so prepare the replacement off-slot first.
+	 */
+	if (!staging_tfms[crypto_mode] || !slotp->tfms[crypto_mode])
 		return -ENOMEM;
-	slotp->crypto_mode = crypto_mode;
-	err = crypto_skcipher_setkey(slotp->tfms[crypto_mode], key->raw,
+	err = crypto_skcipher_setkey(staging_tfms[crypto_mode], key->raw,
 				     key->size);
 	if (err) {
-		blk_crypto_evict_keyslot(slot);
+		WARN_ON(crypto_skcipher_setkey(staging_tfms[crypto_mode],
+					       blank_key, key->size));
 		return err;
 	}
+
+	if (slotp->crypto_mode != BLK_ENCRYPTION_MODE_INVALID)
+		blk_crypto_evict_keyslot(slot);
+	swap(slotp->tfms[crypto_mode], staging_tfms[crypto_mode]);
+	slotp->crypto_mode = crypto_mode;
 	return 0;
 }
 
@@ -136,12 +141,7 @@ static int blk_crypto_keyslot_evict(struct keyslot_manager *ksm,
 	return 0;
 }
 
-/*
- * The crypto API fallback KSM ops - only used for a bio when it specifies a
- * blk_crypto_mode for which we failed to get a keyslot in the device's inline
- * encryption hardware (which probably means the device doesn't have inline
- * encryption hardware that supports that crypto mode).
- */
+/* Used only for configurations selected for software encryption. */
 static const struct keyslot_mgmt_ll_ops blk_crypto_ksm_ll_ops = {
 	.keyslot_program	= blk_crypto_keyslot_program,
 	.keyslot_evict		= blk_crypto_keyslot_evict,
@@ -607,22 +607,24 @@ int blk_crypto_fallback_start_using_mode(enum blk_crypto_mode_num mode_num)
 	if (likely(tfms_inited[mode_num]))
 		goto out;
 
-	for (i = 0; i < blk_crypto_num_keyslots; i++) {
-		slotp = &blk_crypto_keyslots[i];
-		slotp->tfms[mode_num] = crypto_alloc_skcipher(cipher_str, 0, 0);
-		if (IS_ERR(slotp->tfms[mode_num])) {
-			err = PTR_ERR(slotp->tfms[mode_num]);
+	for (i = 0; i <= blk_crypto_num_keyslots; i++) {
+		struct crypto_skcipher *tfm = crypto_alloc_skcipher(cipher_str, 0, 0);
+
+		if (IS_ERR(tfm)) {
+			err = PTR_ERR(tfm);
 			if (err == -ENOENT) {
 				pr_warn_once("Missing crypto API support for \"%s\"\n",
 					     cipher_str);
 				err = -ENOPKG;
 			}
-			slotp->tfms[mode_num] = NULL;
 			goto out_free_tfms;
 		}
 
-		crypto_skcipher_set_flags(slotp->tfms[mode_num],
-					  CRYPTO_TFM_REQ_WEAK_KEY);
+		crypto_skcipher_set_flags(tfm, CRYPTO_TFM_REQ_WEAK_KEY);
+		if (i == blk_crypto_num_keyslots)
+			staging_tfms[mode_num] = tfm;
+		else
+			blk_crypto_keyslots[i].tfms[mode_num] = tfm;
 	}
 
 	/*
@@ -660,7 +662,8 @@ int blk_crypto_fallback_submit_bio(struct bio **bio_ptr)
 		return -EOPNOTSUPP;
 	}
 
-	if (!tfms_inited[bc->bc_key->crypto_mode]) {
+	/* Pair with publication of both the slot and staging transforms. */
+	if (!smp_load_acquire(&tfms_inited[bc->bc_key->crypto_mode])) {
 		bio->bi_status = BLK_STS_IOERR;
 		return -EIO;
 	}

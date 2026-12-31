@@ -685,6 +685,10 @@ struct request_queue {
 
 #define BLK_MAX_WRITE_HINTS	5
 	u64			write_hints[BLK_MAX_WRITE_HINTS];
+#ifdef CONFIG_BLK_INLINE_ENCRYPTION
+	/* Optional owner of a keyslot manager shared by several queues. */
+	struct device		*ksm_owner;
+#endif
 };
 
 #define QUEUE_FLAG_QUEUED	0	/* uses generic tag queueing */

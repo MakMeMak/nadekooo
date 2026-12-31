@@ -422,6 +422,21 @@ free_tag_set:
 /* Set queue depth to get a reasonable value for q->nr_requests */
 #define MMC_QUEUE_DEPTH 64
 
+static void mmc_stop_swcq(struct mmc_queue *mq)
+{
+#ifdef CONFIG_MTK_EMMC_CQ_SUPPORT
+	struct mmc_blk_data *md = container_of(mq, struct mmc_blk_data, queue);
+	struct mmc_host *host = mq->card->host;
+
+	/* Only the main queue owns the host worker. */
+	if (md->area_type == MMC_BLK_DATA_AREA_MAIN && mq->use_swcq &&
+	    host->cmdq_thread) {
+		kthread_stop(host->cmdq_thread);
+		host->cmdq_thread = NULL;
+	}
+#endif
+}
+
 static int mmc_mq_init(struct mmc_queue *mq, struct mmc_card *card,
 			 spinlock_t *lock)
 {
@@ -445,6 +460,8 @@ static int mmc_mq_init(struct mmc_queue *mq, struct mmc_card *card,
 		atomic_set(&host->cq_rw, false);
 		atomic_set(&host->cq_w, false);
 		atomic_set(&host->cq_wait_rdy, 0);
+		atomic_set(&host->cq_rdy_cnt, 0);
+		host->wp_error = 0;
 		host->task_id_index = 0;
 		atomic_set(&host->is_data_dma, 0);
 		host->cur_rw_task = CQ_TASK_IDLE;
@@ -453,30 +470,25 @@ static int mmc_mq_init(struct mmc_queue *mq, struct mmc_card *card,
 		for (i = 0; i < EMMC_MAX_QUEUE_DEPTH; i++) {
 			host->data_mrq_queued[i] = false;
 			atomic_set(&mq->mqrq[i].index, 0);
-			mq->mqrq[i].sg = mmc_alloc_sg(host->max_segs,
-				GFP_KERNEL);
-			if (!mq->mqrq[i].sg)
-				ret = -ENOMEM;
-		}
-
-		if (ret) {
-			for (i = 0; i < EMMC_MAX_QUEUE_DEPTH; i++) {
-				kfree(mq->mqrq[i].sg);
-				mq->mqrq[i].sg = NULL;
-			}
-			return ret;
 		}
 
 		host->cmdq_thread = kthread_run(mmc_run_queue_thread, host,
 				"exe_cq/%d", host->index);
+		if (IS_ERR(host->cmdq_thread)) {
+			ret = PTR_ERR(host->cmdq_thread);
+			host->cmdq_thread = NULL;
+			return ret;
+		}
 	}
 #endif
 	else
 		q_depth = MMC_QUEUE_DEPTH;
 
 	ret = mmc_mq_init_queue(mq, q_depth, &mmc_mq_ops, lock);
-	if (ret)
+	if (ret) {
+		mmc_stop_swcq(mq);
 		return ret;
+	}
 
 	blk_queue_rq_timeout(mq->queue, 60 * HZ);
 
@@ -550,6 +562,7 @@ void mmc_cleanup_queue(struct mmc_queue *mq)
 		blk_mq_unquiesce_queue(q);
 
 	blk_cleanup_queue(q);
+	mmc_stop_swcq(mq);
 	blk_mq_free_tag_set(&mq->tag_set);
 
 	/*

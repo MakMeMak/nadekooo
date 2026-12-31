@@ -103,20 +103,15 @@ int blk_crypto_submit_bio(struct bio **bio_ptr)
 			return 0;
 
 		/*
-		 * Legacy ext4 ICE uses the final sector on the MMC path.
-		 * Switching to the logical file DUN after a slot error would
-		 * silently change the on-disk format.  Keys selected for
-		 * software encryption from the outset are unaffected.
+		 * A supported configuration was selected at setup. Don't
+		 * silently change paths on a programming error: the software
+		 * mode may not be initialized, eviction targets this queue,
+		 * and legacy ICE can use a different sector address.
 		 */
-		if (bc->is_ext4 || bc->bc_key->is_hw_wrapped) {
-			pr_err_ratelimited("blk-crypto: required keyslot unavailable on %s (%d)\n",
-					   bio->bi_disk->disk_name, err);
-			bio->bi_status = BLK_STS_IOERR;
-			goto out;
-		}
-
-		pr_warn_once("Failed to acquire keyslot for %s (err=%d).  Falling back to crypto API.\n",
-			     bio->bi_disk->disk_name, err);
+		pr_err_ratelimited("blk-crypto: required keyslot unavailable on %s (%d)\n",
+				   bio->bi_disk->disk_name, err);
+		bio->bi_status = BLK_STS_IOERR;
+		goto out;
 	}
 
 	/* Fallback to crypto API */
@@ -297,8 +292,12 @@ int blk_crypto_evict_key(struct request_queue *q,
 	    keyslot_manager_crypto_mode_supported(q->ksm, key->crypto_mode,
 						  blk_crypto_key_dun_bytes(key),
 						  key->data_unit_size,
-						  key->is_hw_wrapped))
+						  key->is_hw_wrapped)) {
+		/* A detached MMC controller cannot service hardware callbacks. */
+		if (q->ksm_owner && blk_queue_dead(q))
+			return -ENODEV;
 		return keyslot_manager_evict_key(q->ksm, key);
+	}
 
 	return blk_crypto_fallback_evict_key(key);
 }

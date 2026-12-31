@@ -12,6 +12,7 @@
  */
 #include <linux/module.h>
 #include <linux/init.h>
+#include <linux/kthread.h>
 #include <linux/interrupt.h>
 #include <linux/completion.h>
 #include <linux/device.h>
@@ -382,7 +383,8 @@ static void mmc_clr_dat_mrq_que_flag(struct mmc_host *host)
 {
 	unsigned int i;
 
-	for (i = 0; i < host->card->ext_csd.cmdq_depth; i++)
+	/* A reset may have cleared the card's advertised queue depth. */
+	for (i = 0; i < EMMC_MAX_QUEUE_DEPTH; i++)
 		host->data_mrq_queued[i] = false;
 }
 
@@ -564,21 +566,6 @@ void mmc_do_check(struct mmc_host *host)
 		trace_mmc_request_start(host, &host->que_mrq);
 		host->ops->request(host, &host->que_mrq);
 
-		/* add for emmc reset when error happen */
-		if (host->que_mrq.cmd->error && !host->que_mrq.cmd->retries) {
-	/* wait data irq handle done otherwice timing issue will happen  */
-			msleep(2000);
-			if (mmc_reset_for_cmdq(host)) {
-				WARN_ON(1);
-				pr_info("%s: line=%d [CQ] reinit fail\n",
-					__func__, __LINE__);
-			}
-			mmc_clr_dat_list(host);
-			mmc_restore_tasks(host);
-			atomic_set(&host->cq_wait_rdy, 0);
-			atomic_set(&host->cq_rdy_cnt, 0);
-		}
-
 		if (!host->que_mrq.cmd->error ||
 			!host->que_mrq.cmd->retries)
 			break;
@@ -619,6 +606,7 @@ static void mmc_prep_areq_que(struct mmc_host *host,
 	areq_que->mrq->cmd->data =
 		areq_que->mrq->data;
 	areq_que->mrq->data->error = 0;
+	areq_que->mrq->data->bytes_xfered = 0;
 	areq_que->mrq->data->mrq = areq_que->mrq;
 	if (areq_que->mrq->stop) {
 		areq_que->mrq->data->stop =
@@ -675,16 +663,18 @@ void mmc_do_stop(struct mmc_host *host)
 static int mmc_wait_tran(struct mmc_host *host)
 {
 	u32 status;
-	int err;
+	int err, result = 0;
 	unsigned long timeout;
 
 	timeout = jiffies + msecs_to_jiffies(10 * 1000);
 	do {
 		err = mmc_blk_status_check(host->card, &status);
-		if (err) {
-			pr_notice("[CQ] check card status error = %d\n", err);
-			return 1;
-		}
+		if (err)
+			return err;
+		if (status & R1_WP_VIOLATION)
+			result = -EROFS;
+		else if (R1_STATUS(status) && !result)
+			result = -EIO;
 
 		if ((R1_CURRENT_STATE(status) == R1_STATE_DATA) ||
 			(R1_CURRENT_STATE(status) == R1_STATE_RCV))
@@ -694,47 +684,37 @@ static int mmc_wait_tran(struct mmc_host *host)
 			pr_info("%s: Card stuck in %d state! %s\n",
 				mmc_hostname(host),
 				R1_CURRENT_STATE(status), __func__);
-			return 1;
+			return -ETIMEDOUT;
 		}
 	} while (R1_CURRENT_STATE(status) != R1_STATE_TRAN);
 
-	return 0;
+	return result;
 }
 
-/*
- * check write
- */
 static int mmc_check_write(struct mmc_host *host, struct mmc_request *mrq)
 {
-	int ret = 0;
 	u32 status = 0;
-	struct mmc_queue_req *mq_rq;
-	struct mmc_async_req *areq_active;
+	int ret, wait_err;
 
-	if (mrq->cmd->opcode == MMC_EXECUTE_WRITE_TASK) {
-		ret = mmc_blk_status_check(host->card, &status);
+	if (mrq->cmd->opcode != MMC_EXECUTE_WRITE_TASK)
+		return 0;
 
-		if ((status & R1_WP_VIOLATION) || host->wp_error) {
-			mrq->data->error = -EROFS;
-			areq_active =
-				host->areq_que[(mrq->cmd->arg >> 16) & 0x1f];
-			mq_rq = container_of(areq_active, struct mmc_queue_req,
-					areq);
-			pr_notice(
-	"[%s]: data error = %d, status=0x%x, line:%d, block addr:0x%x\n",
-				__func__, mrq->data->error, status,
-				__LINE__, mq_rq->brq.que.arg);
-		}
-		mmc_wait_tran(host);
-		mrq->data->error = 0;
-		host->wp_error = 0;
-		atomic_set(&host->cq_w, false);
-	}
+	ret = mmc_blk_status_check(host->card, &status);
+	status |= mrq->cmd->resp[0];
+	if ((status & R1_WP_VIOLATION) || host->wp_error)
+		ret = -EROFS;
+	else if (R1_STATUS(status))
+		ret = -EIO;
 
-	return ret;
+	/* A failed transition back to TRAN also requires queue recovery. */
+	wait_err = mmc_wait_tran(host);
+	host->wp_error = 0;
+	atomic_set(&host->cq_w, false);
+	if (wait_err && wait_err != -EROFS)
+		return wait_err;
+	return ret ?: wait_err;
 }
 
-unsigned long not_ready_time;
 void mmc_wait_cmdq_done(struct mmc_request *mrq)
 {
 	struct mmc_host *host = mrq->host;
@@ -787,31 +767,8 @@ void mmc_wait_cmdq_done(struct mmc_request *mrq)
 		int i = 0;
 		unsigned int resp = cmd->resp[0];
 
-		if (resp == 0) {
-/* Workaround for ALPS03808823: if task not ready over 30s, reinit emmc */
-			if (!not_ready_time)
-				not_ready_time = jiffies;
-			else if (time_after(jiffies, not_ready_time
-			+ msecs_to_jiffies(30 * 1000))) {
-				pr_info("mmc0: error: task not ready over 30s\n");
-				msleep(2000);
-				if (mmc_reset_for_cmdq(host)) {
-					pr_info("%s: line=%d [CQ] reinit fail\n",
-						__func__, __LINE__);
-					WARN_ON(1);
-				}
-				mmc_clr_dat_list(host);
-				mmc_restore_tasks(host);
-				atomic_set(&host->cq_wait_rdy, 0);
-				atomic_set(&host->cq_rdy_cnt, 0);
-				not_ready_time = 0;
-
-				//aee_kernel_warning("mmc",
-				//	"task not ready over 30s");
-			}
+		if (!resp)
 			goto request_end;
-		}
-		not_ready_time = 0;
 		do {
 			if ((resp & 1) && (!host->data_mrq_queued[i])) {
 				if (host->cur_rw_task == i) {
@@ -820,7 +777,8 @@ void mmc_wait_cmdq_done(struct mmc_request *mrq)
 					continue;
 				}
 
-				if (!host->areq_que[i]) {
+				if (!test_bit(i, &host->task_id_index) ||
+				    !host->areq_que[i]) {
 					pr_info("%s: task %d not exist!,QSR:%x\n",
 						mmc_hostname(host), i,
 						cmd->resp[0]);
@@ -867,8 +825,9 @@ request_end:
 	/* request done when next data transfer */
 	if (done) {
 		WARN_ON(cmd->opcode != 46 && cmd->opcode != 47);
-		WARN_ON(host->done_mrq);
-		host->done_mrq = mrq;
+		WARN_ON(READ_ONCE(host->done_mrq));
+		/* Publish status and task ownership before waking the worker. */
+		smp_store_release(&host->done_mrq, mrq);
 
 		/*
 		 * Need to wake up cmdq thread, after done rw.
@@ -936,6 +895,48 @@ static void mmc_swcq_crypto_error(struct mmc_host *host, struct mmc_request *mrq
 	mmc_blk_end_queued_req(host, mrq->areq, id);
 }
 
+/*
+ * Only the worker may recover, after the active DMA has completed. The
+ * bitmap contains submitted tasks still owned by the card, never a write
+ * whose data phase already ended. Bound consecutive attempts without I/O
+ * progress and drain through the removed-card completion path on failure.
+ */
+#define MMC_SWCQ_MAX_RECOVERIES 3
+static void mmc_swcq_recover(struct mmc_host *host, unsigned int *attempts,
+			     bool transfer_error)
+{
+	unsigned int depth = host->card->ext_csd.cmdq_depth;
+	int err = -EIO;
+
+	if (!mmc_card_removed(host->card)) {
+		if (transfer_error) {
+			mmc_wait_tran(host);
+			err = mmc_discard_cmdq(host, CMDQ_DISCARD_ALL);
+			if (!err)
+				err = mmc_wait_tran(host);
+			if (!err && host->ops->execute_tuning)
+				err = host->ops->execute_tuning(host,
+							MMC_SEND_TUNING_BLOCK_HS200);
+		}
+		if (err && *attempts < MMC_SWCQ_MAX_RECOVERIES)
+			err = mmc_reset_for_cmdq(host);
+		(*attempts)++;
+	}
+	if (err || !depth || host->card->ext_csd.cmdq_depth != depth) {
+		pr_err_ratelimited("%s: SWCQ recovery failed, draining tasks\n",
+				   mmc_hostname(host));
+		mmc_card_set_removed(host->card);
+	}
+
+	mmc_clr_dat_list(host);
+	atomic_set(&host->cq_wait_rdy, 0);
+	atomic_set(&host->cq_rdy_cnt, 0);
+	atomic_set(&host->cq_tuning_now, 0);
+	atomic_set(&host->cq_w, false);
+	host->wp_error = 0;
+	mmc_restore_tasks(host);
+}
+
 #define CMD13_TMO_NS (1000 * 1000)
 int mmc_run_queue_thread(void *data)
 {
@@ -944,67 +945,55 @@ int mmc_run_queue_thread(void *data)
 	struct mmc_request *dat_mrq = NULL;
 	struct mmc_request *done_mrq = NULL;
 	unsigned int task_id, areq_cnt_chk, tmo;
-	bool is_done = false;
+	bool is_done = false, recover = false;
+	unsigned int recoveries = 0;
+	unsigned long not_ready_time = 0;
 	int err;
 	u64 chk_time = 0;
 
 	pr_info("[CQ] start cmdq thread\n");
 
-	while (1) {
+	while (!kthread_should_stop() || atomic_read(&host->areq_cnt)) {
+		/* Pair with the completion interrupt's release store. */
+		done_mrq = smp_load_acquire(&host->done_mrq);
+		if (done_mrq) {
+			struct mmc_data *data = done_mrq->data;
 
-		/* End request stage 1/2 */
-		if (atomic_read(&host->cq_rw)
-		|| (atomic_read(&host->areq_cnt) <= 1)) {
-			if (host->done_mrq) {
-				done_mrq = host->done_mrq;
-				host->done_mrq = NULL;
+			WRITE_ONCE(host->done_mrq, NULL);
+			task_id = (done_mrq->cmd->arg >> 16) & 0x1f;
+			atomic_set(&host->cq_rw, false);
+			host->cur_rw_task = CQ_TASK_IDLE;
+			mmc_complete_mqr_crypto(host);
+			if (data->error || done_mrq->cmd->error) {
+				/* Only reads can safely be replayed after DMA. */
+				if (done_mrq->cmd->opcode == MMC_EXECUTE_READ_TASK &&
+				    recoveries < MMC_SWCQ_MAX_RECOVERIES) {
+					set_bit(task_id, &host->task_id_index);
+					done_mrq = NULL;
+				} else {
+					if (!data->error)
+						data->error = done_mrq->cmd->error;
+					is_done = true;
+				}
+				not_ready_time = 0;
+				mmc_swcq_recover(host, &recoveries, !recover);
+				if (is_done)
+					recoveries = 0;
+				recover = false;
+			} else {
+				data->error = mmc_check_write(host, done_mrq);
+				if (data->error && data->error != -EROFS)
+					recover = true;
+				if (!recover)
+					recoveries = 0;
+				is_done = true;
 			}
 		}
 
-		if (done_mrq) {
-			if (done_mrq->data->error || done_mrq->cmd->error) {
-				mmc_wait_tran(host);
-				mmc_discard_cmdq(host, CMDQ_DISCARD_ALL);
-				mmc_wait_tran(host);
-				mmc_clr_dat_list(host);
-				atomic_set(&host->cq_rdy_cnt, 0);
-				if (host->ops->execute_tuning) {
-					err = host->ops->execute_tuning(host,
-				MMC_SEND_TUNING_BLOCK_HS200);
-					if (err && mmc_reset_for_cmdq(host)) {
-						pr_info("%s: line=%d ",
-							__func__, __LINE__);
-						pr_info("[CQ] reinit fail\n");
-						WARN_ON(1);
-					} else
-						pr_notice("[CQ] tuning pass\n");
-				}
-
-				host->cur_rw_task = CQ_TASK_IDLE;
-				task_id = (done_mrq->cmd->arg >> 16) & 0x1f;
-				trace_mmc_request_start(host,
-					host->areq_que[task_id]->mrq_que);
-				host->ops->request(host,
-					host->areq_que[task_id]->mrq_que);
-				atomic_set(&host->cq_wait_rdy, 1);
-				done_mrq = NULL;
-			}
-
-			atomic_set(&host->cq_rw, false);
-			if (done_mrq && !done_mrq->data->error
-			&& !done_mrq->cmd->error) {
-				task_id = (done_mrq->cmd->arg >> 16) & 0x1f;
-				//mt_biolog_cmdq_dma_end(task_id);
-				mmc_check_write(host, done_mrq);
-				host->cur_rw_task = CQ_TASK_IDLE;
-				is_done = true;
-				mmc_complete_mqr_crypto(host);
-
-				if (atomic_read(&host->cq_tuning_now) == 1) {
-					mmc_restore_tasks(host);
-					atomic_set(&host->cq_tuning_now, 0);
-				}
-			}
+		if (recover && !atomic_read(&host->cq_rw)) {
+			not_ready_time = 0;
+			mmc_swcq_recover(host, &recoveries, false);
+			recover = false;
 		}
 
 		/* Send Command 46/47 (DMA) */
@@ -1045,17 +1034,13 @@ int mmc_run_queue_thread(void *data)
 		/* End request stage 2/2 */
 		if (is_done) {
 			task_id = (done_mrq->cmd->arg >> 16) & 0x1f;
-			//mt_biolog_cmdq_isdone_start(task_id,
-			//	host->areq_que[task_id]->mrq_que);
-			//mt_biolog_cmdq_isdone_end(task_id);
-			//mt_biolog_cmdq_check();
 			mmc_blk_end_queued_req(host, done_mrq->areq, task_id);
 			done_mrq = NULL;
 			is_done = false;
 		}
 
 		/* Send Command 44/45 */
-		if (atomic_read(&host->cq_tuning_now) == 0) {
+		if (!recover && !atomic_read(&host->cq_tuning_now)) {
 
 			spin_lock_irq(&host->cmd_que_lock);
 			cmd_mrq = mmc_get_cmd_que(host);
@@ -1072,36 +1057,19 @@ int mmc_run_queue_thread(void *data)
 							       task_id);
 					goto next_cmd;
 				}
-				if (host->task_id_index & (1 << task_id)) {
-					pr_info(
-"[%s] BUG!!! task_id %d used, task_id_index 0x%08lx, areq_cnt = %d, cq_wait_rdy = %d\n",
-					__func__, task_id, host->task_id_index,
-					atomic_read(&host->areq_cnt),
-					atomic_read(&host->cq_wait_rdy));
-					/* mmc_cmd_dump(host); */
-					while (1)
-						;
+				if (test_and_set_bit(task_id, &host->task_id_index)) {
+					pr_err_ratelimited("%s: duplicate SWCQ task %u\n",
+							   mmc_hostname(host), task_id);
+					recover = true;
+					break;
 				}
-				set_bit(task_id, &host->task_id_index);
 				trace_mmc_request_start(host, cmd_mrq);
 				host->ops->request(host, cmd_mrq);
-				/* add for emmc reset when error happen */
-				if ((cmd_mrq->sbc && cmd_mrq->sbc->error)
-				|| cmd_mrq->cmd->error) {
-		/* wait data irq handle done otherwise timing issue happen*/
-					msleep(2000);
-					if (mmc_reset_for_cmdq(host)) {
-						pr_info("%s: line=%d ",
-							__func__, __LINE__);
-						pr_info("[CQ] reinit fail\n");
-						WARN_ON(1);
-					}
-					mmc_clr_dat_list(host);
-					mmc_restore_tasks(host);
-					atomic_set(&host->cq_wait_rdy, 0);
-					atomic_set(&host->cq_rdy_cnt, 0);
-				} else
-					atomic_inc(&host->cq_wait_rdy);
+				if (cmd_mrq->sbc->error || cmd_mrq->cmd->error) {
+					recover = true;
+					break;
+				}
+				atomic_inc(&host->cq_wait_rdy);
 
 next_cmd:
 				spin_lock_irq(&host->cmd_que_lock);
@@ -1114,7 +1082,7 @@ next_cmd:
 			/* wake up when new request arrived and dma done */
 			areq_cnt_chk = atomic_read(&host->areq_cnt);
 			tmo = wait_event_interruptible_timeout(host->cmdq_que,
-				host->done_mrq ||
+				READ_ONCE(host->done_mrq) ||
 				(atomic_read(&host->areq_cnt) > areq_cnt_chk),
 				10 * HZ);
 			if (!tmo) {
@@ -1134,7 +1102,7 @@ next_cmd:
 		}
 		/* Send Command 13' */
 
-		if (atomic_read(&host->cq_wait_rdy) > 0
+		if (!recover && atomic_read(&host->cq_wait_rdy) > 0
 			&& atomic_read(&host->cq_rdy_cnt) == 0) {
 			if (!chk_time)
 				/* set check time */
@@ -1142,24 +1110,29 @@ next_cmd:
 
 			/* send cmd13' */
 			mmc_do_check(host);
-
-			if (atomic_read(&host->cq_rdy_cnt))
-				/* clear when got ready task */
+			/* Keep the 30-second readiness timeout local to this host. */
+			if (host->que_cmd.error) {
+				recover = true;
+			} else if (atomic_read(&host->cq_rdy_cnt)) {
+				not_ready_time = 0;
 				chk_time = 0;
-			else if (sched_clock() - chk_time > CMD13_TMO_NS)
-				/* sleep when TMO */
-				usleep_range(2000, 5000);
+			} else {
+				if (!not_ready_time)
+					not_ready_time = jiffies;
+				else if (time_after(jiffies, not_ready_time + 30 * HZ))
+					recover = true;
+				if (sched_clock() - chk_time > CMD13_TMO_NS)
+					usleep_range(2000, 5000);
+			}
 		}
 
 		/* Sleep when nothing to do */
-		//mt_biolog_cmdq_check();
 		set_current_state(TASK_INTERRUPTIBLE);
-		if (atomic_read(&host->areq_cnt) == 0)
+		if (!atomic_read(&host->areq_cnt) && !kthread_should_stop())
 			schedule();
 
 		set_current_state(TASK_RUNNING);
 	}
-	//mt_bio_queue_free(current);
 	return 0;
 }
 #endif
@@ -1170,7 +1143,11 @@ int mmc_start_request(struct mmc_host *host, struct mmc_request *mrq)
 
 	init_completion(&mrq->cmd_completion);
 
-	mmc_retune_hold(host);
+#ifdef CONFIG_MTK_EMMC_CQ_SUPPORT
+	/* The SWCQ worker owns tuning and bypasses __mmc_start_request(). */
+	if (mrq->done != mmc_wait_cmdq_done)
+#endif
+		mmc_retune_hold(host);
 
 	if (mmc_card_removed(host->card))
 		return -ENOMEDIUM;
@@ -1184,6 +1161,8 @@ int mmc_start_request(struct mmc_host *host, struct mmc_request *mrq)
 		return err;
 #ifdef CONFIG_MTK_EMMC_CQ_SUPPORT
 	if (mrq->done == mmc_wait_cmdq_done) {
+		if (!host->cmdq_thread)
+			return -ENODEV;
 		mmc_enqueue_queue(host, mrq);
 		wake_up_process(host->cmdq_thread);
 		led_trigger_event(host->led, LED_FULL);

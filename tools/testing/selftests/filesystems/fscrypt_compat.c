@@ -7,6 +7,7 @@
  * to require the corresponding optional cases.
  */
 #define _GNU_SOURCE
+#include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <linux/fscrypt.h>
@@ -16,6 +17,7 @@
 #include <string.h>
 #include <sys/ioctl.h>
 #include <sys/random.h>
+#include <sys/stat.h>
 #include <unistd.h>
 #include "../kselftest.h"
 
@@ -34,6 +36,39 @@ struct test_case {
 	int flags;
 	const char *option;
 };
+
+/*
+ * A failed reinstall leaves the sample visible under its encoded name.
+ * Match only the inode we created in our private test directory.
+ */
+static int remove_sample(const char *dir, const struct stat *sample)
+{
+	struct dirent *entry;
+	struct stat st;
+	DIR *stream;
+	int dfd, ret = -1;
+
+	dfd = open(dir, O_RDONLY | O_DIRECTORY | O_NOFOLLOW);
+	if (dfd < 0)
+		return -1;
+	stream = fdopendir(dfd);
+	if (!stream) {
+		close(dfd);
+		return -1;
+	}
+	while ((entry = readdir(stream))) {
+		if (entry->d_ino != sample->st_ino ||
+		    fstatat(dfd, entry->d_name, &st, AT_SYMLINK_NOFOLLOW))
+			continue;
+		if (st.st_dev == sample->st_dev && st.st_ino == sample->st_ino &&
+		    S_ISREG(st.st_mode)) {
+			ret = unlinkat(dfd, entry->d_name, 0);
+			break;
+		}
+	}
+	closedir(stream);
+	return ret;
+}
 
 static int round_trip(int root, const struct test_case *test)
 {
@@ -60,7 +95,8 @@ static int round_trip(int root, const struct test_case *test)
 	char dir[] = "fscrypt-XXXXXX";
 	unsigned char data[8193], check[sizeof(data)];
 	int fd = -1, dfd = -1, result = KSFT_FAIL;
-	bool installed = false, created = false;
+	struct stat sample;
+	bool installed = false, created = false, have_sample = false;
 	int eviction_error = 0;
 	const char *stage = "prepare";
 
@@ -106,7 +142,14 @@ static int round_trip(int root, const struct test_case *test)
 		goto out;
 	stage = "write and check inherited policy";
 	fd = openat(dfd, "sample", O_CREAT | O_EXCL | O_RDWR, 0600);
-	if (fd < 0 || write(fd, data, sizeof(data)) != sizeof(data) ||
+	if (fd < 0)
+		goto out;
+	if (fstat(fd, &sample)) {
+		unlinkat(dfd, "sample", 0);
+		goto out;
+	}
+	have_sample = true;
+	if (write(fd, data, sizeof(data)) != sizeof(data) ||
 	    fsync(fd) || ioctl(fd, FS_IOC_GET_ENCRYPTION_POLICY_EX, &got))
 		goto out;
 	/* F2FS can add this one flag to a legacy private-mode child. */
@@ -164,9 +207,11 @@ out:
 		ksft_print_msg("%s (errno %d)\n", stage, errno);
 	if (fd >= 0)
 		close(fd);
-	if (dfd >= 0) {
-		unlinkat(dfd, "sample", 0);
+	if (dfd >= 0)
 		close(dfd);
+	if (have_sample && remove_sample(dir, &sample)) {
+		ksft_print_msg("Could not remove sample in %s\n", dir);
+		result = KSFT_FAIL;
 	}
 	if (created && rmdir(dir)) {
 		ksft_print_msg("Could not remove test directory %s\n", dir);

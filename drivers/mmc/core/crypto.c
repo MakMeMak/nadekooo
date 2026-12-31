@@ -13,14 +13,20 @@
 
 void mmc_crypto_setup_queue(struct mmc_host *host, struct request_queue *q)
 {
-	if (host->caps2 & MMC_CAP2_CRYPTO)
+	if ((host->caps2 & MMC_CAP2_CRYPTO) && host->ksm) {
+		q->ksm_owner = get_device(&host->class_dev);
 		q->ksm = host->ksm;
+	}
 }
 EXPORT_SYMBOL_GPL(mmc_crypto_setup_queue);
 
 void mmc_crypto_free_host(struct mmc_host *host)
 {
+	/* All partition queues share these slots. Wipe once at host teardown. */
+	kzfree(host->crypto_cfgs);
+	host->crypto_cfgs = NULL;
 	keyslot_manager_destroy(host->ksm);
+	host->ksm = NULL;
 }
 
 void mmc_crypto_prepare_req(struct mmc_queue_req *mqrq)

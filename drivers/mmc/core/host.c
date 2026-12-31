@@ -40,6 +40,8 @@ static DEFINE_IDA(mmc_host_ida);
 static void mmc_host_classdev_release(struct device *dev)
 {
 	struct mmc_host *host = cls_dev_to_mmc_host(dev);
+
+	mmc_crypto_free_host(host);
 	ida_simple_remove(&mmc_host_ida, host->index);
 	kfree(host);
 }
@@ -125,6 +127,11 @@ int mmc_retune(struct mmc_host *host)
 	bool return_to_hs400 = false;
 	int err;
 
+#ifdef CONFIG_MTK_EMMC_CQ_SUPPORT
+	/* SWCQ handles tuning itself while tasks are on the card. */
+	if (host->swcq_enabled && atomic_read(&host->areq_cnt))
+		return 0;
+#endif
 	if (host->retune_now)
 		host->retune_now = 0;
 	else

@@ -118,6 +118,9 @@ static unsigned int fscrypt_get_dun_bytes(const struct fscrypt_info *ci)
 
 	if (fscrypt_policy_contents_mode(&ci->ci_policy) ==
 	    FSCRYPT_MODE_PRIVATE) {
+		/* Unflagged F2FS ICE puts the inode in the upper IV word. */
+		if (!strcmp(sb->s_type->name, "f2fs"))
+			return sizeof(__le64);
 		if (fscrypt_find_storage_type(&s_type))
 			pr_warn_once("fscrypt: unknown boot device, retaining default ICE DUN width\n");
 		else if (!strcmp(s_type, "sdhci"))

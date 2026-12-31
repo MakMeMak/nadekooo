@@ -95,7 +95,10 @@ static int msdc_crypto_program_key(struct mmc_host *host,
 	MSDC_WRITE32(ll_host->base + MSDC_AES_CFG_GP1, 0);
 	MSDC_SET_BIT32(ll_host->base + MSDC_AES_CFG_GP1, config);
 
-	if (!readl(ll_host->base + MSDC_AES_CFG_GP1))
+	/* Ignore reserved bits, but require the requested XTS geometry. */
+	if ((readl(ll_host->base + MSDC_AES_CFG_GP1) ^ config) &
+	    (EMMC52_AES_MODE_1 | EMMC52_AES_KEY_SIZE_1 |
+	     EMMC52_AES_DATA_UINT_SIZE_1))
 		return -EIO;
 
 	/* IV */

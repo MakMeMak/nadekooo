@@ -859,6 +859,10 @@ static void __blk_release_queue(struct work_struct *work)
 
 	bioset_exit(&q->bio_split);
 
+#ifdef CONFIG_BLK_INLINE_ENCRYPTION
+	/* fscrypt can retain a queue past blk_cleanup_queue() for eviction. */
+	put_device(q->ksm_owner);
+#endif
 	ida_simple_remove(&blk_queue_ida, q->id);
 	call_rcu(&q->rcu_head, blk_free_queue_rcu);
 }

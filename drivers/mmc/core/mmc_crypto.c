@@ -247,8 +247,9 @@ static int mmc_init_crypto_spec(struct mmc_host *host,
 		goto out_free_cfg_mem;
 	}
 
-	host->crypto_cfgs = devm_kcalloc(&host->class_dev, NUM_KEYSLOTS(host),
-					 sizeof(host->crypto_cfgs[0]), GFP_KERNEL);
+	/* Freed with explicit clearing at final host release. */
+	host->crypto_cfgs = kcalloc(NUM_KEYSLOTS(host),
+				    sizeof(host->crypto_cfgs[0]), GFP_KERNEL);
 	if (!host->crypto_cfgs) {
 		err = -ENOMEM;
 		goto out_free_cfg_mem;
@@ -272,7 +273,7 @@ static int mmc_init_crypto_spec(struct mmc_host *host,
 
 	return 0;
 out_free_crypto_cfgs:
-	devm_kfree(&host->class_dev, host->crypto_cfgs);
+	kzfree(host->crypto_cfgs);
 	host->crypto_cfgs = NULL;
 out_free_cfg_mem:
 	devm_kfree(&host->class_dev, host->crypto_cap_array);

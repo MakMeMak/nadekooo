@@ -2636,7 +2636,7 @@ static int msdc_dma_config(struct msdc_host *host, struct msdc_dma *dma)
 
 			memcpy(&bd[j], &vbd, sizeof(struct bd_t));
 
-			sg++;
+			sg = sg_next(sg);
 		}
 #ifdef MSDC_DMA_VIOLATION_DEBUG
 		if (g_dma_debug[host->id] &&
@@ -2778,33 +2778,35 @@ int msdc_rw_cmd_using_sync_dma(struct mmc_host *mmc, struct mmc_command *cmd,
 {
 	struct msdc_host *host = mmc_priv(mmc);
 	void __iomem *base = host->base;
-	int dir;
+	int dir, ret = 0;
 	unsigned long flags;
 
-	msdc_dma_on();  /* enable DMA mode first!! */
+	dir = data->flags & MMC_DATA_READ ? DMA_FROM_DEVICE : DMA_TO_DEVICE;
+	data->sg_count = dma_map_sg(mmc_dev(mmc), data->sg, data->sg_len, dir);
+	if (!data->sg_count) {
+		data->error = -EIO;
+		data->bytes_xfered = 0;
+		host->dma_xfer = 0;
+		return -1;
+	}
+
+	msdc_dma_on();
 	init_completion(&host->xfer_done);
 
 	if (host->hw->host_function != MSDC_SDIO) {
-		if (msdc_command_start(host, cmd, CMD_TIMEOUT) != 0)
-			return -1;
+		if (msdc_command_start(host, cmd, CMD_TIMEOUT) != 0) {
+			ret = -1;
+			goto unmap;
+		}
+		if (msdc_command_resp_polling(host, cmd, CMD_TIMEOUT) != 0) {
+			ret = -2;
+			goto unmap;
+		}
 
-		dir = data->flags & MMC_DATA_READ ?
-			DMA_FROM_DEVICE : DMA_TO_DEVICE;
-		(void)dma_map_sg(mmc_dev(mmc), data->sg, data->sg_len, dir);
-
-		if (msdc_command_resp_polling(host, cmd, CMD_TIMEOUT) != 0)
-			return -2;
-
-		/* start DMA after response, so that DMA need not be stopped
-		 * if response error occurs
-		 */
-		msdc_dma_setup(host, &host->dma, data->sg, data->sg_len);
+		msdc_dma_setup(host, &host->dma, data->sg, data->sg_count);
 		msdc_dma_start(host);
 	} else {
-		dir = data->flags & MMC_DATA_READ ?
-			DMA_FROM_DEVICE : DMA_TO_DEVICE;
-		(void)dma_map_sg(mmc_dev(mmc), data->sg, data->sg_len, dir);
-		msdc_dma_setup(host, &host->dma, data->sg, data->sg_len);
+		msdc_dma_setup(host, &host->dma, data->sg, data->sg_count);
 
 		/* SDIO must disable interrupt and start dma after send cmd.
 		 * If host send read cmd but DMA not start ASAP,
@@ -2814,12 +2816,14 @@ int msdc_rw_cmd_using_sync_dma(struct mmc_host *mmc, struct mmc_command *cmd,
 		local_irq_save(flags);
 		if (msdc_command_start(host, cmd, CMD_TIMEOUT) != 0) {
 			local_irq_restore(flags);
-			return -1;
+			ret = -1;
+			goto unmap;
 		}
 
 		if (msdc_command_resp_polling(host, cmd, CMD_TIMEOUT) != 0) {
 			local_irq_restore(flags);
-			return -2;
+			ret = -2;
+			goto unmap;
 		}
 
 		msdc_dma_start(host);
@@ -2848,16 +2852,18 @@ int msdc_rw_cmd_using_sync_dma(struct mmc_host *mmc, struct mmc_command *cmd,
 		msdc_clr_int();
 	}
 
+unmap:
 	host->dma_xfer = 0;
 	msdc_dma_off();
 	host->dma.used_bd = 0;
 	host->dma.used_gpd = 0;
 	dma_unmap_sg(mmc_dev(mmc), data->sg, data->sg_len, dir);
+	data->sg_count = 0;
 #ifdef CONFIG_MTK_EMMC_CQ_SUPPORT
 	atomic_set(&host->mmc->is_data_dma, 0);
 #endif
 
-	return 0;
+	return ret;
 }
 
 int msdc_do_request_prepare(struct msdc_host *host, struct mmc_request *mrq)
@@ -3738,9 +3744,15 @@ static void msdc_pre_req(struct mmc_host *mmc, struct mmc_request *mrq)
 		}
 	}
 	if (msdc_use_async_dma(data->host_cookie)) {
-		(void)dma_map_sg(mmc_dev(mmc), data->sg, data->sg_len,
-			((data->flags & MMC_DATA_READ)
-				? DMA_FROM_DEVICE : DMA_TO_DEVICE));
+		int dir = data->flags & MMC_DATA_READ ?
+			  DMA_FROM_DEVICE : DMA_TO_DEVICE;
+
+		data->sg_count = dma_map_sg(mmc_dev(mmc), data->sg,
+					    data->sg_len, dir);
+		if (!data->sg_count) {
+			data->error = -EIO;
+			data->bytes_xfered = 0;
+		}
 	}
 }
 
@@ -3752,7 +3764,7 @@ static void msdc_post_req(struct mmc_host *mmc, struct mmc_request *mrq,
 	int dir = DMA_FROM_DEVICE;
 
 	data = mrq->data;
-	if (data && (msdc_use_async_dma(data->host_cookie))) {
+	if (data && msdc_use_async_dma(data->host_cookie) && data->sg_count) {
 #ifdef CONFIG_MTK_EMMC_CQ_SUPPORT
 		if (!mmc->card || !mmc_card_cmdq(mmc->card))
 #endif
@@ -3760,6 +3772,7 @@ static void msdc_post_req(struct mmc_host *mmc, struct mmc_request *mrq,
 		dir = data->flags & MMC_DATA_READ ?
 			DMA_FROM_DEVICE : DMA_TO_DEVICE;
 		dma_unmap_sg(mmc_dev(mmc), data->sg, data->sg_len, dir);
+		data->sg_count = 0;
 		N_MSG(OPS, "CMD<%d> ARG<0x%x> blksz<%d> block<%d> error<%d>",
 			mrq->cmd->opcode, mrq->cmd->arg, data->blksz,
 			data->blocks, data->error);
@@ -3817,7 +3830,7 @@ static int msdc_do_request_async(struct mmc_host *mmc, struct mmc_request *mrq)
 	/* for msdc use cmd23, but card not supported(sbc is NULL),
 	 * need enable autocmd23 for next request
 	 */
-	msdc_dma_setup(host, &host->dma, data->sg, data->sg_len);
+	msdc_dma_setup(host, &host->dma, data->sg, data->sg_count);
 
 	msdc_dma_start(host);
 
@@ -4110,15 +4123,22 @@ static void msdc_ops_request(struct mmc_host *mmc, struct mmc_request *mrq)
 	int host_cookie = 0;
 	struct msdc_host *host = mmc_priv(mmc);
 
+	if (mrq->data) {
+		host_cookie = mrq->data->host_cookie;
+		/* Some callers clear data->error during request preparation. */
+		if (msdc_use_async_dma(host_cookie) && !mrq->data->sg_count) {
+			mrq->data->bytes_xfered = 0;
+			mrq->data->error = -EIO;
+			mmc_request_done(mmc, mrq);
+			return;
+		}
+	}
+
 	if ((host->hw->host_function == MSDC_SDIO) &&
 	    !(host->trans_lock->active))
 		__pm_stay_awake(host->trans_lock);
 
 	/* SDIO need need lock dvfs */
-
-	if (mrq->data) {
-		host_cookie = mrq->data->host_cookie;
-	}
 
 	if (!(host->tuning_in_progress) && host->need_tune &&
 		!(host->need_tune & TUNE_AUTOK_PASS))
