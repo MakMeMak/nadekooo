@@ -409,8 +409,9 @@ static int mmc_restore_tasks(struct mmc_host *host)
 	unsigned int task_id;
 	unsigned int tasks;
 
+	/* A failed card reset can clear cmdq_depth with tasks still pending. */
 	tasks = host->task_id_index;
-	for (task_id = 0; task_id < host->card->ext_csd.cmdq_depth; task_id++) {
+	for (task_id = 0; tasks; task_id++) {
 		if (tasks & 0x1) {
 			mrq_cmd = host->areq_que[task_id]->mrq_que;
 			mmc_enqueue_queue(host, mrq_cmd);
@@ -464,13 +465,16 @@ static int mmc_blk_status_check(struct mmc_card *card, unsigned int *status)
 	return err;
 }
 
-static void mmc_discard_cmdq(struct mmc_host *host)
+#define CMDQ_DISCARD_ALL	1
+#define CMDQ_DISCARD_TASK(id)	(2 | ((id) << 16))
+
+static int mmc_discard_cmdq(struct mmc_host *host, u32 arg)
 {
 	memset(&host->deq_cmd, 0, sizeof(struct mmc_command));
 	memset(&host->deq_mrq, 0, sizeof(struct mmc_request));
 
 	host->deq_cmd.opcode = MMC_CMDQ_TASK_MGMT;
-	host->deq_cmd.arg = 1;
+	host->deq_cmd.arg = arg;
 	host->deq_cmd.flags = MMC_RSP_SPI_R2 | MMC_RSP_R1B | MMC_CMD_AC;
 	host->deq_mrq.data = NULL;
 	host->deq_mrq.cmd = &host->deq_cmd;
@@ -498,14 +502,16 @@ static void mmc_discard_cmdq(struct mmc_host *host)
 		host->deq_mrq.cmd->error = 0;
 	};
 
-	pr_notice("%s: CMDQ send distard (CMD48)\n", __func__);
+	if (host->deq_cmd.error)
+		return host->deq_cmd.error;
+	return R1_STATUS(host->deq_cmd.resp[0]) ? -EIO : 0;
 }
 
 /* add for emmc reset when error happen */
 int emmc_resetting_when_cmdq;
 static int mmc_reset_for_cmdq(struct mmc_host *host)
 {
-	int err, ret;
+	int err, ret = 0;
 
 	emmc_resetting_when_cmdq = 1;
 	err = mmc_hw_reset(host);
@@ -521,18 +527,19 @@ static int mmc_reset_for_cmdq(struct mmc_host *host)
 				EXT_CSD_PART_CONFIG, part_config,
 				host->card->ext_csd.part_time);
 		if (ret)
-			return ret;
+			goto out;
 
 		/* enable cmdq at all partition */
 		ret = mmc_cmdq_enable(host->card);
 		if (ret)
-			return ret;
+			goto out;
 
 		host->card->ext_csd.part_config = part_config;
 
 	}
+out:
 	emmc_resetting_when_cmdq = 0;
-	return err;
+	return ret ? ret : err;
 }
 
 /*
@@ -883,6 +890,52 @@ void mmc_wait_cmdq_empty(struct mmc_host *host)
 	mmc_wait_for_cmdq_done(host);
 }
 
+/*
+ * CMD44/45 already reserved the task on the card. Cancel it before the
+ * block layer can reuse its ID. A setup error cannot be fixed by retuning.
+ */
+static void mmc_swcq_crypto_error(struct mmc_host *host, struct mmc_request *mrq,
+				  unsigned int id, int err)
+{
+	int discard_err;
+
+	pr_err_ratelimited("%s: crypto preparation failed (%d)\n",
+			   mmc_hostname(host), err);
+	mmc_complete_mqr_crypto(host);
+	mrq->data->error = err;
+	mrq->data->bytes_xfered = 0;
+	trace_mmc_request_done(host, mrq);
+
+	discard_err = mmc_discard_cmdq(host, CMDQ_DISCARD_TASK(id));
+	mmc_dequeue_queue(host, mrq);
+	clear_bit(id, &host->task_id_index);
+	host->data_mrq_queued[id] = false;
+	host->cur_rw_task = CQ_TASK_IDLE;
+	atomic_set(&host->cq_w, false);
+	atomic_set(&host->cq_rw, false);
+	atomic_dec(&host->cq_rdy_cnt);
+
+	if (discard_err) {
+		unsigned int depth = host->card->ext_csd.cmdq_depth;
+
+		/* Never reuse a task ID if the card queue cannot be cleared. */
+		if (mmc_discard_cmdq(host, CMDQ_DISCARD_ALL) &&
+		    (mmc_reset_for_cmdq(host) ||
+		     host->card->ext_csd.cmdq_depth != depth)) {
+			pr_err("%s: cannot recover card queue\n", mmc_hostname(host));
+			mmc_card_set_removed(host->card);
+		}
+		mmc_clr_dat_list(host);
+		atomic_set(&host->cq_wait_rdy, 0);
+		atomic_set(&host->cq_rdy_cnt, 0);
+	}
+	if (discard_err || atomic_read(&host->cq_tuning_now)) {
+		mmc_restore_tasks(host);
+		atomic_set(&host->cq_tuning_now, 0);
+	}
+	mmc_blk_end_queued_req(host, mrq->areq, id);
+}
+
 #define CMD13_TMO_NS (1000 * 1000)
 int mmc_run_queue_thread(void *data)
 {
@@ -911,7 +964,7 @@ int mmc_run_queue_thread(void *data)
 		if (done_mrq) {
 			if (done_mrq->data->error || done_mrq->cmd->error) {
 				mmc_wait_tran(host);
-				mmc_discard_cmdq(host);
+				mmc_discard_cmdq(host, CMDQ_DISCARD_ALL);
 				mmc_wait_tran(host);
 				mmc_clr_dat_list(host);
 				atomic_set(&host->cq_rdy_cnt, 0);
@@ -979,12 +1032,12 @@ int mmc_run_queue_thread(void *data)
 				err = mmc_swcq_prepare_mqr_crypto(host,
 					dat_mrq);
 				if (err) {
-					pr_info("eMMC crypto fail %d\n", err);
-					WARN_ON(1);
+					mmc_swcq_crypto_error(host, dat_mrq,
+							      task_id, err);
+				} else {
+					host->ops->request(host, dat_mrq);
+					atomic_dec(&host->cq_rdy_cnt);
 				}
-				host->ops->request(host, dat_mrq);
-				//mt_biolog_cmdq_dma_start(task_id);
-				atomic_dec(&host->cq_rdy_cnt);
 				dat_mrq = NULL;
 			}
 		}
@@ -1010,7 +1063,15 @@ int mmc_run_queue_thread(void *data)
 
 			while (cmd_mrq) {
 				task_id = ((cmd_mrq->sbc->arg >> 16) & 0x1f);
-				//mt_biolog_cmdq_queue_task(task_id, cmd_mrq);
+				if (mmc_card_removed(host->card)) {
+					struct mmc_data *data = cmd_mrq->areq->mrq->data;
+
+					data->error = -ENOMEDIUM;
+					data->bytes_xfered = 0;
+					mmc_blk_end_queued_req(host, cmd_mrq->areq,
+							       task_id);
+					goto next_cmd;
+				}
 				if (host->task_id_index & (1 << task_id)) {
 					pr_info(
 "[%s] BUG!!! task_id %d used, task_id_index 0x%08lx, areq_cnt = %d, cq_wait_rdy = %d\n",
@@ -1042,6 +1103,7 @@ int mmc_run_queue_thread(void *data)
 				} else
 					atomic_inc(&host->cq_wait_rdy);
 
+next_cmd:
 				spin_lock_irq(&host->cmd_que_lock);
 				cmd_mrq = mmc_get_cmd_que(host);
 				spin_unlock_irq(&host->cmd_que_lock);

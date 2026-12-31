@@ -3,11 +3,15 @@
  * Copyright (C) 2019 MediaTek Inc.
  */
 
+#include <linux/iopoll.h>
 #include "mtk_sd.h"
 
 static int msdc_complete_mqr_crypto(struct mmc_host *host)
 {
 	struct msdc_host *ll_host = mmc_priv(host);
+
+	if (!ll_host->base)
+		return -ENODEV;
 
 	/* only for non-cqe, cqe needs nothing */
 	if ((readl(ll_host->base + MSDC_AES_SWST)
@@ -24,7 +28,8 @@ static int set_crypto(struct msdc_host *host,
 {
 	u32 aes_mode_current = 0;
 	u32 ctr[4] = {0};
-	unsigned long polling_tmo = 0;
+	u32 start, status;
+	int i, err;
 
 	aes_mode_current = MSDC_AES_MODE_1 &
 		readl(host->base + MSDC_AES_CFG_GP1);
@@ -38,9 +43,6 @@ static int set_crypto(struct msdc_host *host,
 		break;
 	}
 	default:
-		pr_notice("msdc unknown aes mode 0x%x\n", aes_mode_current);
-		msdc_dump_info(NULL, 0, NULL, host->id);
-		WARN_ON(1);
 		return -EINVAL;
 	}
 
@@ -53,39 +55,25 @@ static int set_crypto(struct msdc_host *host,
 	/* 2. enable AES path */
 	MSDC_CLR_BIT32(host->base + MSDC_AES_SWST, MSDC_AES_BYPASS);
 
-	/* 3. AES switch start (flush the configure) */
-	if (ddir == WRITE) {
-		MSDC_SET_BIT32(host->base + MSDC_AES_SWST,
-			MSDC_AES_SWITCH_START_ENC);
-		polling_tmo = jiffies + HZ*3;
-		while (readl(host->base + MSDC_AES_SWST)
-			& MSDC_AES_SWITCH_START_ENC) {
-			if (time_after(jiffies, polling_tmo)) {
-				pr_notice(
-				"msdc error: trigger AES ENC timeout!\n");
-				WARN_ON(1);
-				return -EINVAL;
-			}
-		}
-	} else {
-		MSDC_SET_BIT32(host->base + MSDC_AES_SWST,
-			MSDC_AES_SWITCH_START_DEC);
-		polling_tmo = jiffies + HZ*3;
-		while (readl(host->base + MSDC_AES_SWST)
-			& MSDC_AES_SWITCH_START_DEC) {
-			if (time_after(jiffies, polling_tmo)) {
-				pr_notice(
-				"msdc error: trigger AES DEC timeout!\n");
-				WARN_ON(1);
-				return -EINVAL;
-			}
-		}
+	/* The SWCQ worker can sleep if the switch does not finish promptly. */
+	start = ddir == WRITE ? MSDC_AES_SWITCH_START_ENC :
+				MSDC_AES_SWITCH_START_DEC;
+	MSDC_SET_BIT32(host->base + MSDC_AES_SWST, start);
+	for (i = 0; i < 8; i++) {
+		if (!(readl(host->base + MSDC_AES_SWST) & start))
+			return 0;
+		cpu_relax();
 	}
-	return 0;
+
+	err = readl_poll_timeout(host->base + MSDC_AES_SWST, status,
+				 !(status & start), 50, 3 * USEC_PER_SEC);
+	if (err)
+		pr_err_ratelimited("msdc%d: AES switch timed out\n", host->id);
+	return err;
 }
 
 /* only non-cqe uses this to set key */
-static void msdc_crypto_program_key(struct mmc_host *host,
+static int msdc_crypto_program_key(struct mmc_host *host,
 			u32 *key, u32 *tkey, u32 config)
 {
 	struct msdc_host *ll_host = mmc_priv(host);
@@ -93,16 +81,13 @@ static void msdc_crypto_program_key(struct mmc_host *host,
 	int iv[4] = {0};
 
 	if (!ll_host || !ll_host->base)
-		return;
+		return -ENODEV;
 
 	/* disable AES path firstly if need for safety */
 	msdc_complete_mqr_crypto(host);
 
-	if (unlikely(!*key && !tkey)) {
-		/* disable AES path by set bypass bit */
-		MSDC_SET_BIT32(ll_host->base + MSDC_AES_SWST, MSDC_AES_BYPASS);
-		return;
-	}
+	if (unlikely(!key || !tkey))
+		return -EINVAL;
 
 	/* switch crypto engine to MSDC */
 
@@ -110,8 +95,8 @@ static void msdc_crypto_program_key(struct mmc_host *host,
 	MSDC_WRITE32(ll_host->base + MSDC_AES_CFG_GP1, 0);
 	MSDC_SET_BIT32(ll_host->base + MSDC_AES_CFG_GP1, config);
 
-	if (!(readl(ll_host->base + MSDC_AES_CFG_GP1)))
-		pr_notice("%s write config fail %d!!\n", __func__, config);
+	if (!readl(ll_host->base + MSDC_AES_CFG_GP1))
+		return -EIO;
 
 	/* IV */
 	for (i = 0; i < 4; i++)
@@ -124,6 +109,7 @@ static void msdc_crypto_program_key(struct mmc_host *host,
 	for (i = 0; i < 8; i++)
 		writel(tkey[i], ll_host->base + (MSDC_AES_TKEY_GP1 + i * 4));
 
+	return 0;
 }
 
 /* set crypto information */
@@ -134,13 +120,12 @@ static int msdc_prepare_mqr_crypto(struct mmc_host *host,
 	u32 aes_config;
 	struct msdc_host *ll_host = mmc_priv(host);
 	u32 aes_key[8] = {0}, aes_tkey[8] = {0};
+	int err;
 
 	data_unit_size = host->crypto_cfgs[slot].data_unit_size * 512;
-
-	if (data_unit_size > 4096) {
-		WARN_ON(1);
+	if (!data_unit_size || data_unit_size > 4096)
 		return -EDOM;
-	}
+
 	/* There is only one cap in sw-cqhci */
 	aes_config = (data_unit_size) << 16 |
 		host->crypto_cap_array[0].key_size << 8 |
@@ -153,7 +138,11 @@ static int msdc_prepare_mqr_crypto(struct mmc_host *host,
 	&(host->crypto_cfgs[slot].crypto_key[MMC_CRYPTO_KEY_MAX_SIZE/2]),
 	MMC_CRYPTO_KEY_MAX_SIZE/2);
 	/* low layer set key: key had been set in upper layer */
-	msdc_crypto_program_key(host, aes_key, aes_tkey, aes_config);
+	err = msdc_crypto_program_key(host, aes_key, aes_tkey, aes_config);
+	memzero_explicit(aes_key, sizeof(aes_key));
+	memzero_explicit(aes_tkey, sizeof(aes_tkey));
+	if (err)
+		return err;
 
 	/* switch crypto engine to MSDC */
 	return set_crypto(ll_host, data_unit_num, ddir);
@@ -187,7 +176,7 @@ static int msdc_get_crypto_capabilities(struct mmc_host *host)
 	 */
 	cap_idx = 0;
 	host->crypto_cap_array[cap_idx].reg_val =
-		((u32)0x5A020904 & 0xFFFFFFFF);
+		cpu_to_le32(0x5A020904);
 
 	return 0;
 }

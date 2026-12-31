@@ -2319,6 +2319,9 @@ int mmc_blk_end_queued_req(struct mmc_host *host,
 	 * "card->host->areq_que[atomic_read(&mqrq->index) - 1] = new_areq;"
 	 */
 	mb();
+	/* SWCQ handles retryable transfer errors before reaching here. */
+	if (brq->data.error)
+		mq_rq->retries = MMC_NO_RETRIES;
 	mmc_blk_mq_post_req(mq, req);
 	mq->mqrq[index].req = NULL;
 	atomic_set(&mq->mqrq[index].index, 0);

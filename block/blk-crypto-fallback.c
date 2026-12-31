@@ -45,6 +45,9 @@ struct bio_fallback_crypt_ctx {
 	 */
 	struct bvec_iter crypt_iter;
 	u64 fallback_dun[BLK_CRYPTO_DUN_ARRAY_SIZE];
+	/* Reserve the work item before I/O, while allocation can sleep. */
+	struct work_struct work;
+	struct bio *bio;
 };
 
 /* The following few vars are only used during the crypto API fallback */
@@ -63,11 +66,6 @@ static mempool_t *bio_fallback_crypt_ctx_pool;
 static DEFINE_MUTEX(tfms_init_lock);
 static bool tfms_inited[BLK_ENCRYPTION_MODE_MAX];
 
-struct blk_crypto_decrypt_work {
-	struct work_struct work;
-	struct bio *bio;
-};
-
 static struct blk_crypto_keyslot {
 	struct crypto_skcipher *tfm;
 	enum blk_crypto_mode_num crypto_mode;
@@ -78,7 +76,6 @@ static struct blk_crypto_keyslot {
 static struct keyslot_manager *blk_crypto_ksm;
 static struct workqueue_struct *blk_crypto_wq;
 static mempool_t *blk_crypto_bounce_page_pool;
-static struct kmem_cache *blk_crypto_decrypt_work_cache;
 
 bool bio_crypt_fallback_crypted(const struct bio_crypt_ctx *bc)
 {
@@ -479,9 +476,9 @@ static void blk_crypto_free_fallback_crypt_ctx(struct bio *bio)
  */
 static void blk_crypto_decrypt_bio(struct work_struct *work)
 {
-	struct blk_crypto_decrypt_work *decrypt_work =
-		container_of(work, struct blk_crypto_decrypt_work, work);
-	struct bio *bio = decrypt_work->bio;
+	struct bio_fallback_crypt_ctx *f_ctx =
+		container_of(work, struct bio_fallback_crypt_ctx, work);
+	struct bio *bio = f_ctx->bio;
 	struct skcipher_request *ciph_req = NULL;
 	DECLARE_CRYPTO_WAIT(wait);
 	struct bio_vec bv;
@@ -489,9 +486,7 @@ static void blk_crypto_decrypt_bio(struct work_struct *work)
 	u64 curr_dun[BLK_CRYPTO_DUN_ARRAY_SIZE];
 	union blk_crypto_iv iv;
 	struct scatterlist _sg, *sg = &_sg;
-	struct bio_crypt_ctx *bc = bio->bi_crypt_context;
-	struct bio_fallback_crypt_ctx *f_ctx =
-		container_of(bc, struct bio_fallback_crypt_ctx, crypt_ctx);
+	struct bio_crypt_ctx *bc = &f_ctx->crypt_ctx;
 	const int data_unit_size = bc->bc_key->data_unit_size;
 	unsigned int sg_idx = 0;
 	unsigned int du_filled = 0;
@@ -561,7 +556,6 @@ out_no_keyslot:
 	if (sg != &_sg)
 		kfree(sg);
 out_no_sglists:
-	kmem_cache_free(blk_crypto_decrypt_work_cache, decrypt_work);
 	blk_crypto_free_fallback_crypt_ctx(bio);
 	bio_endio(bio);
 }
@@ -572,27 +566,19 @@ out_no_sglists:
  */
 bool blk_crypto_queue_decrypt_bio(struct bio *bio)
 {
-	struct blk_crypto_decrypt_work *decrypt_work;
+	struct bio_fallback_crypt_ctx *f_ctx;
 
-	/* If there was an IO error, don't queue for decrypt. */
-	if (bio->bi_status)
-		goto out;
-
-	decrypt_work = kmem_cache_zalloc(blk_crypto_decrypt_work_cache,
-					 GFP_ATOMIC);
-	if (!decrypt_work) {
-		bio->bi_status = BLK_STS_RESOURCE;
-		goto out;
+	if (bio->bi_status) {
+		blk_crypto_free_fallback_crypt_ctx(bio);
+		return false;
 	}
 
-	INIT_WORK(&decrypt_work->work, blk_crypto_decrypt_bio);
-	decrypt_work->bio = bio;
-	queue_work(blk_crypto_wq, &decrypt_work->work);
-
+	f_ctx = container_of(bio->bi_crypt_context,
+			     struct bio_fallback_crypt_ctx, crypt_ctx);
+	f_ctx->bio = bio;
+	INIT_WORK(&f_ctx->work, blk_crypto_decrypt_bio);
+	queue_work(blk_crypto_wq, &f_ctx->work);
 	return true;
-out:
-	blk_crypto_free_fallback_crypt_ctx(bio);
-	return false;
 }
 
 /*
@@ -720,33 +706,45 @@ int __init blk_crypto_fallback_init(void)
 					WQ_UNBOUND | WQ_HIGHPRI |
 					WQ_MEM_RECLAIM, num_online_cpus());
 	if (!blk_crypto_wq)
-		return -ENOMEM;
+		goto destroy_ksm;
 
 	blk_crypto_keyslots = kcalloc(blk_crypto_num_keyslots,
 				      sizeof(blk_crypto_keyslots[0]),
 				      GFP_KERNEL);
 	if (!blk_crypto_keyslots)
-		return -ENOMEM;
+		goto destroy_wq;
 
 	blk_crypto_bounce_page_pool =
 		mempool_create_page_pool(num_prealloc_bounce_pg, 0);
 	if (!blk_crypto_bounce_page_pool)
-		return -ENOMEM;
-
-	blk_crypto_decrypt_work_cache = KMEM_CACHE(blk_crypto_decrypt_work,
-						   SLAB_RECLAIM_ACCOUNT);
-	if (!blk_crypto_decrypt_work_cache)
-		return -ENOMEM;
+		goto free_keyslots;
 
 	bio_fallback_crypt_ctx_cache = KMEM_CACHE(bio_fallback_crypt_ctx, 0);
 	if (!bio_fallback_crypt_ctx_cache)
-		return -ENOMEM;
+		goto destroy_page_pool;
 
 	bio_fallback_crypt_ctx_pool =
 		mempool_create_slab_pool(num_prealloc_fallback_crypt_ctxs,
 					 bio_fallback_crypt_ctx_cache);
 	if (!bio_fallback_crypt_ctx_pool)
-		return -ENOMEM;
+		goto destroy_ctx_cache;
 
 	return 0;
+
+destroy_ctx_cache:
+	kmem_cache_destroy(bio_fallback_crypt_ctx_cache);
+	bio_fallback_crypt_ctx_cache = NULL;
+destroy_page_pool:
+	mempool_destroy(blk_crypto_bounce_page_pool);
+	blk_crypto_bounce_page_pool = NULL;
+free_keyslots:
+	kfree(blk_crypto_keyslots);
+	blk_crypto_keyslots = NULL;
+destroy_wq:
+	destroy_workqueue(blk_crypto_wq);
+	blk_crypto_wq = NULL;
+destroy_ksm:
+	keyslot_manager_destroy(blk_crypto_ksm);
+	blk_crypto_ksm = NULL;
+	return -ENOMEM;
 }

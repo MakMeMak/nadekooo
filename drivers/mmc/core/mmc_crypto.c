@@ -8,11 +8,6 @@
 #include "mmc_crypto.h"
 #include "queue.h"
 
-static bool mmc_cap_idx_valid(struct mmc_host *host, u8 cap_idx)
-{
-	return cap_idx < host->crypto_capabilities.num_crypto_cap;
-}
-
 static u8 get_data_unit_size_mask(unsigned int data_unit_size)
 {
 	if (data_unit_size < 512 || data_unit_size > 65536 ||
@@ -32,7 +27,7 @@ static size_t get_keysize_bytes(enum swcqhci_crypto_key_size size)
 	}
 }
 
-static u8 mmc_crypto_cap_find(void *mmc_p,
+static int mmc_crypto_cap_find(void *mmc_p,
 				  enum blk_crypto_mode_num crypto_mode,
 				  unsigned int data_unit_size)
 {
@@ -122,7 +117,7 @@ static int mmc_crypto_keyslot_program(struct keyslot_manager *ksm,
 	u8 data_unit_mask;
 	union swcqhci_crypto_cfg_entry cfg;
 	union swcqhci_crypto_cfg_entry *cfg_arr;
-	u8 cap_idx;
+	int cap_idx;
 
 	if (!host || !key)
 		return -EINVAL;
@@ -132,9 +127,9 @@ static int mmc_crypto_keyslot_program(struct keyslot_manager *ksm,
 	cap_idx = mmc_crypto_cap_find(host, key->crypto_mode,
 					       key->data_unit_size);
 
-	if (!mmc_is_crypto_enabled(host) ||
-	    !mmc_keyslot_valid(host, slot) ||
-	    !mmc_cap_idx_valid(host, cap_idx))
+	if (cap_idx < 0)
+		return cap_idx;
+	if (!mmc_is_crypto_enabled(host) || !mmc_keyslot_valid(host, slot))
 		return -EINVAL;
 
 	data_unit_mask = get_data_unit_size_mask(key->data_unit_size);
@@ -156,13 +151,11 @@ static int mmc_crypto_keyslot_program(struct keyslot_manager *ksm,
 
 	err = mmc_crypto_cfg_entry_write_key(&cfg, key->raw,
 				host->crypto_cap_array[cap_idx]);
-	if (err)
-		return err;
-
-	memcpy(&cfg_arr[slot], &cfg, sizeof(cfg));
+	if (!err)
+		memcpy(&cfg_arr[slot], &cfg, sizeof(cfg));
 	memzero_explicit(&cfg, sizeof(cfg));
 
-	return 0;
+	return err;
 }
 
 static int mmc_crypto_keyslot_evict(struct keyslot_manager *ksm,
@@ -176,7 +169,7 @@ static int mmc_crypto_keyslot_evict(struct keyslot_manager *ksm,
 	    !mmc_keyslot_valid(host, slot))
 		return -EINVAL;
 
-	memset(&cfg_arr[slot], 0, sizeof(cfg_arr[slot]));
+	memzero_explicit(&cfg_arr[slot], sizeof(cfg_arr[slot]));
 
 	return 0;
 }
@@ -189,9 +182,9 @@ static const struct keyslot_mgmt_ll_ops swcq_ksm_ops = {
 /**
  * mmc_init_crypto_spec - Read crypto capabilities, init crypto fields in host
  * @host: Per adapter instance
+ * @ksm_ops: keyslot operations for software command queuing
  *
- * Returns 0 on success. Returns -ENODEV if such capabilities don't exist, and
- * -ENOMEM upon OOM.
+ * Return: 0 on success or a negative error on failure.
  */
 static int mmc_init_crypto_spec(struct mmc_host *host,
 		const struct keyslot_mgmt_ll_ops *ksm_ops)
@@ -204,20 +197,21 @@ static int mmc_init_crypto_spec(struct mmc_host *host,
 	if (host->ksm)
 		return 0;
 
-	if (!(host->caps2 & MMC_CAP2_CRYPTO)) {
-		err = -ENODEV;
+	if (!host->crypto_vops || !host->crypto_vops->host_init_crypto ||
+	    !host->crypto_vops->get_crypto_capabilities ||
+	    !host->crypto_vops->prepare_mqr_crypto ||
+	    !host->crypto_vops->complete_mqr_crypto) {
+		err = -EOPNOTSUPP;
 		goto out;
 	}
 
-	/*
-	 * Crypto Capabilities should never be 0, because the
-	 * config_array_ptr != 0. So we use a 0 value to indicate that
-	 * crypto init failed, and can't be enabled.
-	 */
-	if (host->crypto_vops->host_init_crypto)
-		host->crypto_vops->host_init_crypto(host);
+	host->crypto_vops->host_init_crypto(host);
+	count = host->crypto_capabilities.num_crypto_cap;
+	if (!count || !NUM_KEYSLOTS(host)) {
+		err = -EINVAL;
+		goto out;
+	}
 
-	count = ((u32)(host->crypto_capabilities.num_crypto_cap) & 0xFF);
 	host->crypto_cap_array =
 		devm_kcalloc(&host->class_dev,
 			     count,
@@ -232,20 +226,10 @@ static int mmc_init_crypto_spec(struct mmc_host *host,
 	 * Store all the capabilities now so that we don't need to repeatedly
 	 * access the device each time we want to know its capabilities
 	 */
-	if (host->crypto_vops->get_crypto_capabilities)
-		err = host->crypto_vops->get_crypto_capabilities(host);
+	err = host->crypto_vops->get_crypto_capabilities(host);
 	if (err)
 		goto out_free_cfg_mem;
 
-	host->crypto_cfgs =
-		devm_kcalloc(&host->class_dev,
-			     NUM_KEYSLOTS(host),
-			     sizeof(host->crypto_cfgs[0]),
-			     GFP_KERNEL);
-	if (!host->crypto_cfgs) {
-		err = -ENOMEM;
-		goto out_free_cfg_mem;
-	}
 	/* Derive the supported modes / data unit sizes from the capability */
 	for (cap_idx = 0; cap_idx < count; cap_idx++) {
 		union swcqhci_crypto_cap_entry *cap =
@@ -256,6 +240,18 @@ static int mmc_init_crypto_spec(struct mmc_host *host,
 			crypto_modes_supported[
 				BLK_ENCRYPTION_MODE_AES_256_XTS] |=
 				cap->sdus_mask * 512;
+	}
+
+	if (!crypto_modes_supported[BLK_ENCRYPTION_MODE_AES_256_XTS]) {
+		err = -EOPNOTSUPP;
+		goto out_free_cfg_mem;
+	}
+
+	host->crypto_cfgs = devm_kcalloc(&host->class_dev, NUM_KEYSLOTS(host),
+					 sizeof(host->crypto_cfgs[0]), GFP_KERNEL);
+	if (!host->crypto_cfgs) {
+		err = -ENOMEM;
+		goto out_free_cfg_mem;
 	}
 
 	host->ksm = keyslot_manager_create(host->parent,
@@ -270,15 +266,18 @@ static int mmc_init_crypto_spec(struct mmc_host *host,
 
 	/* eMMC inline crypto only supports 4 bytes DUN */
 	keyslot_manager_set_max_dun_bytes(host->ksm, 4);
+	host->caps2 |= MMC_CAP2_CRYPTO;
 
 	return 0;
 out_free_crypto_cfgs:
 	devm_kfree(&host->class_dev, host->crypto_cfgs);
+	host->crypto_cfgs = NULL;
 out_free_cfg_mem:
 	devm_kfree(&host->class_dev, host->crypto_cap_array);
+	host->crypto_cap_array = NULL;
 out:
-	// TODO: print error?
-	/* Indicate that init failed by setting crypto_capabilities to 0 */
+	host->caps2 &= ~MMC_CAP2_CRYPTO;
+	dev_err(mmc_dev(host), "inline crypto initialization failed (%d)\n", err);
 	host->crypto_capabilities.reg_val = 0;
 
 	return err;
@@ -318,7 +317,9 @@ int mmc_init_crypto(struct mmc_host *host)
 	if (!(host->caps2 & MMC_CAP2_NO_SD))
 		return 0;
 
-	host->caps2 |= MMC_CAP2_CRYPTO;
+	/* Hardware CQE manages its own capabilities and keyslots. */
+	if (host->caps2 & (MMC_CAP2_CQE | MMC_CAP2_CQE_DCMD))
+		return 0;
 
 	return mmc_init_crypto_spec(host, &swcq_ksm_ops);
 }
@@ -342,9 +343,10 @@ int mmc_swcq_prepare_mqr_crypto(struct mmc_host *host,
 		ddir = rq_data_dir(req);
 		slot = req->bio->bi_crypt_context->bc_keyslot;
 		tag = mqr->brq.mrq.tag;
-		if (host->crypto_vops && host->crypto_vops->prepare_mqr_crypto)
-			return host->crypto_vops->prepare_mqr_crypto(host,
-			mqr->brq.mrq.data_unit_num, ddir, tag, slot);
+		if (!host->crypto_vops || !host->crypto_vops->prepare_mqr_crypto)
+			return -EOPNOTSUPP;
+		return host->crypto_vops->prepare_mqr_crypto(host,
+				mqr->brq.mrq.data_unit_num, ddir, tag, slot);
 	}
 
 	return 0;

@@ -225,7 +225,7 @@ struct mmc_crypto_variant_ops {
 	int (*get_crypto_capabilities)(struct mmc_host *host);
 	int (*prepare_mqr_crypto)(struct mmc_host *host,
 		u64 data_unit_num, int ddir, int tag, int slot);
-	void (*host_program_key)(struct mmc_host *host,
+	int (*host_program_key)(struct mmc_host *host,
 			u32 *key, u32 *tkey, u32 config);
 	int (*complete_mqr_crypto)(struct mmc_host *host);
 };

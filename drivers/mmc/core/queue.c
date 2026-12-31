@@ -509,10 +509,12 @@ int mmc_init_queue(struct mmc_queue *mq, struct mmc_card *card,
 
 #ifdef CONFIG_MTK_EMMC_CQ_SUPPORT
 	mq->use_swcq = host->swcq_enabled;
-	/* inline crypto */
-	err = mmc_init_crypto(card->host);
-	if (err)
-		return err;
+	/* Only SWCQ prepares requests through the vendor crypto callbacks. */
+	if (mq->use_swcq) {
+		err = mmc_init_crypto(host);
+		if (err)
+			return err;
+	}
 #endif
 
 	return mmc_mq_init(mq, card, lock);
