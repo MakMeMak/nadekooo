@@ -275,6 +275,15 @@ int fscrypt_prepare_inline_crypt_key(struct fscrypt_prepared_key *prep_key,
 				    "error %d starting to use blk-crypto", err);
 			goto fail;
 		}
+		if (dun_bytes == sizeof(u64) &&
+		    crypto_mode == BLK_ENCRYPTION_MODE_AES_256_XTS) {
+			pr_info_once("fscrypt: %s AES-XTS 64-bit DUN, queue support=%d\n",
+				     sb->s_id,
+				     keyslot_manager_crypto_mode_supported(
+					     blk_key->devs[i]->ksm, crypto_mode,
+					     dun_bytes, sb->s_blocksize,
+					     is_hw_wrapped));
+		}
 	}
 	/*
 	 * Pairs with the smp_load_acquire() in fscrypt_is_key_prepared().

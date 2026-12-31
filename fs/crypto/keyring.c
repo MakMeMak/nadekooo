@@ -698,8 +698,11 @@ int fscrypt_ioctl_add_key(struct file *filp, void __user *_uarg)
 	}
 
 	err = add_master_key(sb, &secret, &arg.key_spec);
-	if (err)
+	if (err) {
+		fscrypt_warn(file_inode(filp), "Master key installation failed (%d)",
+			     err);
 		goto out_wipe_secret;
+	}
 
 	/* Return the key identifier to userspace, if applicable */
 	err = -EFAULT;

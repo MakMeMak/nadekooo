@@ -228,6 +228,8 @@ struct mmc_crypto_variant_ops {
 	int (*host_program_key)(struct mmc_host *host,
 			u32 *key, u32 *tkey, u32 config);
 	int (*complete_mqr_crypto)(struct mmc_host *host);
+	/* SWCQ controllers that program both halves of the DUN directly. */
+	bool supports_64bit_dun;
 };
 
 struct mmc_async_req {

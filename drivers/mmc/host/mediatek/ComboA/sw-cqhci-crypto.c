@@ -204,6 +204,8 @@ static const struct mmc_crypto_variant_ops crypto_var_ops = {
 	.prepare_mqr_crypto = msdc_prepare_mqr_crypto,
 	.host_program_key = msdc_crypto_program_key,
 	.complete_mqr_crypto = msdc_complete_mqr_crypto,
+	/* set_crypto() writes CTR0 and CTR1 without a CQHCI descriptor. */
+	.supports_64bit_dun = true,
 };
 
 void msdc_crypto_init_vops(struct mmc_host *host)

@@ -264,8 +264,10 @@ static int mmc_init_crypto_spec(struct mmc_host *host,
 		goto out_free_crypto_cfgs;
 	}
 
-	/* eMMC inline crypto only supports 4 bytes DUN */
-	keyslot_manager_set_max_dun_bytes(host->ksm, 4);
+	/* Only opt in when the SWCQ variant consumes the full request DUN. */
+	keyslot_manager_set_max_dun_bytes(host->ksm,
+			host->crypto_vops->supports_64bit_dun ?
+			sizeof(u64) : sizeof(u32));
 	host->caps2 |= MMC_CAP2_CRYPTO;
 
 	return 0;
@@ -299,11 +301,12 @@ static int mmc_prepare_mqr_crypto_spec(struct mmc_host *host,
 
 	mqr->brq.mrq.crypto_key_slot = bc->bc_keyslot;
 	/*
-	 * OTA with ext4 (dun is 512 bytes) used LBA,
-	 * with F2FS (dun is 512 bytes), the dun[0] had
-	 * multiplied by 8.
+	 * Only 32-bit legacy ext4 ICE uses the physical sector. Wider
+	 * ext4 ICE requests previously went through blk-crypto-fallback
+	 * with the logical DUN. Keep that addressing when offloading them.
+	 * F2FS always supplies its own DUN, including any upper inode bits.
 	 */
-	if (bc->is_ext4 == true)
+	if (bc->is_ext4 && blk_crypto_key_dun_bytes(bc->bc_key) <= sizeof(u32))
 		mqr->brq.mrq.data_unit_num =
 			(blk_rq_pos(request) & 0xFFFFFFFF);
 	else

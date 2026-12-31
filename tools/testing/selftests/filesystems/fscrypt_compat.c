@@ -43,6 +43,7 @@ static int round_trip(int root, const struct test_case *test)
 		.policy_size = sizeof(got.policy),
 	};
 	struct fscrypt_remove_key_arg remove = { 0 };
+	struct fscrypt_get_key_status_arg status = { 0 };
 	struct fscrypt_add_key_arg *add;
 	struct fscrypt_policy_v1 p1 = {
 		.version = FSCRYPT_POLICY_V1,
@@ -60,6 +61,7 @@ static int round_trip(int root, const struct test_case *test)
 	unsigned char data[8193], check[sizeof(data)];
 	int fd = -1, dfd = -1, result = KSFT_FAIL;
 	bool installed = false, created = false;
+	int eviction_error = 0;
 	const char *stage = "prepare";
 
 	add = calloc(1, sizeof(*add) + FSCRYPT_MAX_KEY_SIZE);
@@ -121,16 +123,37 @@ static int round_trip(int root, const struct test_case *test)
 	if (ioctl(root, FS_IOC_REMOVE_ENCRYPTION_KEY, &remove))
 		goto out;
 	installed = false;
+	status.key_spec = remove.key_spec;
+	if (ioctl(root, FS_IOC_GET_ENCRYPTION_KEY_STATUS, &status))
+		eviction_error = errno;
+	else if (remove.removal_status_flags ||
+		 status.status != FSCRYPT_KEY_STATUS_ABSENT)
+		eviction_error = EBUSY;
+
+	/* Reinstall even after a failed check so the sample can be removed. */
 	stage = "restore test key";
 	if (!v1)
 		memset(&add->key_spec.u, 0, sizeof(add->key_spec.u));
 	if (ioctl(root, FS_IOC_ADD_ENCRYPTION_KEY, add))
 		goto out;
 	installed = true;
-	stage = "verify eviction and restored contents";
+	stage = "reopen test directory";
 	dfd = open(dir, O_DIRECTORY | O_NOFOLLOW);
-	if (dfd < 0 || remove.removal_status_flags)
+	if (dfd < 0)
 		goto out;
+	if (eviction_error) {
+		stage = "check key eviction";
+		errno = eviction_error;
+		goto out;
+	}
+	stage = "check original key after reinstall";
+	if (ioctl(root, FS_IOC_GET_ENCRYPTION_KEY_STATUS, &status))
+		goto out;
+	if (status.status != FSCRYPT_KEY_STATUS_PRESENT) {
+		errno = ENOKEY;
+		goto out;
+	}
+	stage = "verify restored contents";
 	fd = openat(dfd, "sample", O_RDONLY | O_NOFOLLOW);
 	if (fd < 0 || read(fd, check, sizeof(check)) != sizeof(check) ||
 	    memcmp(check, data, sizeof(data)))
