@@ -163,7 +163,7 @@ jobs:
 
       - name: Package AnyKernel3
         run: |
-          git clone -b nadeko --depth=1 https://github.com/dre698/AnyKernel3.git anykernel
+          git clone -b nadeko --depth=1 https://github.com/MakMeMak/AnyKernel3.git anykernel
           cd anykernel
           rm -f zImage *.dtb
 
@@ -185,29 +185,14 @@ jobs:
 
           cp "${BOOT}"/dtb*.img . 2>/dev/null || echo "No DTB files"
 
-          cat > anykernel.sh << EOF
-          properties() { '
-          kernel.string=${KERNEL_STRING}
-          do.devicecheck=1
-          device.name1=blossom
-          device.name2=dandelion
-          device.name3=angelica
-          device.name4=angelican
-          device.name5=cattail
-          device.name6=angelicain
-          do.modules=0
-          do.systemless=1
-          do.cleanup=1
-          do.cleanuponabort=0
-          '; }
+          sed -i "s|^kernel.string=.*|kernel.string=${KERNEL_STRING}|" anykernel.sh
 
-          BLOCK=auto;
-          IS_SLOT_DEVICE=0;
-          RAMDISK_COMPRESSION=auto;
-
-          . tools/ak3-core.sh;
-          dump_boot;
-          write_boot;
+          cat > version << EOF
+          Variant: Vanilla
+          Kernel: ${KERNEL_VER}
+          Compiler: ${COMPILER}
+          Commit: ${GITHUB_SHA:0:9}
+          Built: $(date +%Y-%m-%d)
           EOF
 
           zip -r9 "../${ARTIFACT_NAME}.zip" * -x .git README.md '*placeholder'
