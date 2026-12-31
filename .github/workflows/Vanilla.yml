@@ -54,15 +54,7 @@ jobs:
           git config --global http.sslVerify false
           git config --global url."https://".insteadOf git://
 
-      - name: Cache Neutron Clang
-        id: ntcache
-        uses: actions/cache@v6
-        with:
-          path: .clang
-          key: neutron-clang-06092026-v2
-
       - name: Setup Neutron Clang
-        if: steps.ntcache.outputs.cache-hit != 'true'
         run: |
           sudo apt-get install -y zstd file
           mkdir -p "$GITHUB_WORKSPACE/.clang" && cd "$GITHUB_WORKSPACE/.clang"
