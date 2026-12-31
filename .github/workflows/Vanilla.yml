@@ -26,6 +26,9 @@ jobs:
     timeout-minutes: 120
 
     steps:
+      - name: Start timer
+        run: echo "JOB_START=$(date +%s)" >> "$GITHUB_ENV"
+
       - name: Checkout repository
         uses: actions/checkout@v7
 
@@ -192,7 +195,7 @@ jobs:
           Kernel: ${KERNEL_VER}
           Compiler: ${COMPILER}
           Commit: ${GITHUB_SHA:0:9}
-          Built: $(date +%Y-%m-%d)
+          Built: $(date '+%Y-%m-%d %H:%M %Z')
           EOF
 
           zip -r9 "../${ARTIFACT_NAME}.zip" * -x .git README.md '*placeholder'
@@ -236,14 +239,18 @@ jobs:
           fi
 
           if [ "$JOB_STATUS" = "success" ]; then
-            B_MIN=$(( ${B_TIME:-0} / 60 ))
-            B_SEC=$(( ${B_TIME:-0} % 60 ))
+            NOW=$(date +%s)
+            T_TIME=$(( NOW - ${JOB_START:-$NOW} ))
+            B_MIN=$(( T_TIME / 60 ))
+            B_SEC=$(( T_TIME % 60 ))
             SIZE=$(du -h "${ARTIFACT_NAME}.zip" 2>/dev/null | cut -f1 || true)
+            BUILT_AT=$(date '+%d %b %Y, %H:%M %Z')
             CAPTION="✅ <b>Nadeko Kernel</b> — build finished"$'\n\n'
             CAPTION+="📦 <b>Variant:</b> Vanilla"$'\n'
             CAPTION+="🐧 <b>Kernel:</b> <code>${KERNEL_VER}</code>"$'\n\n'
             CAPTION+="🔧 <b>Compiler:</b> ${COMPILER_VER}"$'\n'
             CAPTION+="⏱ <b>Build time:</b> ${B_MIN}m ${B_SEC}s"$'\n'
+            CAPTION+="🕒 <b>Built:</b> ${BUILT_AT}"$'\n'
             if [ -n "$SIZE" ]; then
               CAPTION+="💾 <b>Size:</b> ${SIZE}"$'\n'
             fi
