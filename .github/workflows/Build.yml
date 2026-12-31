@@ -77,14 +77,14 @@ jobs:
         id: ntcache
         uses: actions/cache@v6
         with:
-          path: /tmp/clang
-          key: neutron-clang-06092026
+          path: .clang
+          key: neutron-clang-06092026-v2
 
       - name: Setup Neutron Clang
         if: steps.ntcache.outputs.cache-hit != 'true'
         run: |
           sudo apt-get install -y zstd file
-          mkdir -p /tmp/clang && cd /tmp/clang
+          mkdir -p "$GITHUB_WORKSPACE/.clang" && cd "$GITHUB_WORKSPACE/.clang"
           ANTMAN="https://raw.githubusercontent.com/Neutron-Toolchains/antman/main/antman"
           bash <(curl -fsS "$ANTMAN") -S=06092026
           if ! ./bin/clang --version >/dev/null 2>&1; then
@@ -94,13 +94,13 @@ jobs:
 
       - name: Configure Neutron Clang
         run: |
-          /tmp/clang/bin/clang --version | head -1
+          "$GITHUB_WORKSPACE/.clang/bin/clang" --version | head -1
           {
-            echo "CLANG_DIR=/tmp/clang"
+            echo "CLANG_DIR=$GITHUB_WORKSPACE/.clang"
             echo "TC_CROSS=aarch64-linux-gnu-"
             echo "TC_CROSS32=arm-linux-gnueabi-"
           } >> "$GITHUB_ENV"
-          echo "/tmp/clang/bin" >> "$GITHUB_PATH"
+          echo "$GITHUB_WORKSPACE/.clang/bin" >> "$GITHUB_PATH"
 
       - name: Verify toolchains
         run: |
