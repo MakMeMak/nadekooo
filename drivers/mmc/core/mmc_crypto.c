@@ -198,6 +198,7 @@ static int mmc_init_crypto_spec(struct mmc_host *host,
 {
 	int err;
 	u32 count;
+	unsigned int cap_idx;
 	unsigned int crypto_modes_supported[BLK_ENCRYPTION_MODE_MAX] = {0};
 
 	if (host->ksm)
@@ -245,8 +246,17 @@ static int mmc_init_crypto_spec(struct mmc_host *host,
 		err = -ENOMEM;
 		goto out_free_cfg_mem;
 	}
-	/* Peng: temp */
-	crypto_modes_supported[1] = 0x1200;
+	/* Derive the supported modes / data unit sizes from the capability */
+	for (cap_idx = 0; cap_idx < count; cap_idx++) {
+		union swcqhci_crypto_cap_entry *cap =
+				&host->crypto_cap_array[cap_idx];
+
+		if (cap->algorithm_id == SWCQHCI_CRYPTO_ALG_AES_XTS &&
+		    cap->key_size == SWCQHCI_CRYPTO_KEY_SIZE_256)
+			crypto_modes_supported[
+				BLK_ENCRYPTION_MODE_AES_256_XTS] |=
+				cap->sdus_mask * 512;
+	}
 
 	host->ksm = keyslot_manager_create(host->parent,
 		NUM_KEYSLOTS(host), ksm_ops,
@@ -257,6 +267,9 @@ static int mmc_init_crypto_spec(struct mmc_host *host,
 		err = -ENOMEM;
 		goto out_free_crypto_cfgs;
 	}
+
+	/* eMMC inline crypto only supports 4 bytes DUN */
+	keyslot_manager_set_max_dun_bytes(host->ksm, 4);
 
 	return 0;
 out_free_crypto_cfgs:
