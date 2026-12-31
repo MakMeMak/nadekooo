@@ -9,8 +9,7 @@ set -eu
 #    fs/exec.c, fs/stat.c and kernel/reboot.c, and replaces them with the
 #    SUSFS-aware hooks (ksu_su_compat_enabled / ksu_handle_* ...)
 #  - touches security/selinux/avc.c, fs/proc/cmdline.c, etc.
-# No pre-cleanup or manual fixups are needed, and syscall_hook.sh must NOT
-# be run in the same workflow (it would double-patch the same files).
+# No pre-cleanup or manual fixups are needed.
 #
 # Needs a NadekoSU kernel driver that exports: ksu_su_compat_enabled,
 # __ksu_is_allow_uid_for_current, ksu_handle_faccessat (struct filename **),

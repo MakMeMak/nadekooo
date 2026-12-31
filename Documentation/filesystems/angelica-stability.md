@@ -1,5 +1,10 @@
 # Redmi 9C (angelica) stability audit
 
+> Historical audit: written against baseline
+> `73844726277998b0d863b402fa2367c66074250e`. Several findings listed below
+> were fixed later in `ab1d18e78` (SUSFS fsnotify/monitor lifetime, list
+> bounds, duplicate pathname storage).
+
 Reviewed Nadeko 4.19.325-cip138-st22 at
 `73844726277998b0d863b402fa2367c66074250e`. This review covers the seven
 reported resource-lifetime issues in filesystem notification and Android

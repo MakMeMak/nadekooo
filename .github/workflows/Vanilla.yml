@@ -13,7 +13,7 @@ env:
   TZ: "Asia/Jakarta"
   KERNEL_ARCH: "arm64"
   KBUILD_BUILD_USER: "Telegram"
-  KBUILD_BUILD_HOST: "dre698"
+  KBUILD_BUILD_HOST: "MakMeMak"
   BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
   GROUP_CHAT_ID: ${{ secrets.TELEGRAM_GROUP_CHAT_ID }}
   THREAD_ID: ${{ inputs.thread_id }}
