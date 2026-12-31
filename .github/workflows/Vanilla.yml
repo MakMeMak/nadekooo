@@ -203,6 +203,17 @@ jobs:
           Z_MD5=$(md5sum "../${ARTIFACT_NAME}.zip" | cut -d ' ' -f1)
           echo "Z_MD5=$Z_MD5" >> "$GITHUB_ENV"
 
+      - name: Upload kernel images
+        uses: actions/upload-artifact@v7
+        with:
+          name: kernel-image-${{ env.ARTIFACT_NAME }}
+          path: |
+            out/arch/arm64/boot/Image.gz
+            out/arch/arm64/boot/dts/mediatek/mt6765.dtb
+            out/arch/arm64/boot/dts/mediatek/dandelion.dtb
+          if-no-files-found: ignore
+          retention-days: 7
+
       - name: Upload build log
         if: always()
         uses: actions/upload-artifact@v7
