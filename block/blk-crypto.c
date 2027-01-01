@@ -108,8 +108,10 @@ int blk_crypto_submit_bio(struct bio **bio_ptr)
 		 * mode may not be initialized, eviction targets this queue,
 		 * and legacy ICE can use a different sector address.
 		 */
-		pr_err_ratelimited("blk-crypto: required keyslot unavailable on %s (%d)\n",
-				   bio->bi_disk->disk_name, err);
+		pr_err_ratelimited("required keyslot unavailable on %s (%d), mode=%u unit=%u dun_bytes=%u\n",
+				   bio->bi_disk->disk_name, err,
+				   bc->bc_key->crypto_mode, bc->bc_key->data_unit_size,
+				   blk_crypto_key_dun_bytes(bc->bc_key));
 		bio->bi_status = BLK_STS_IOERR;
 		goto out;
 	}

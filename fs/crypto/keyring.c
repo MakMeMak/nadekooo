@@ -22,6 +22,7 @@
 #include <linux/key-type.h>
 #include <linux/random.h>
 #include <linux/seq_file.h>
+#include <linux/ratelimit.h>
 
 #include "fscrypt_private.h"
 
@@ -719,7 +720,8 @@ int fscrypt_ioctl_add_key(struct file *filp, void __user *arg)
 
 	/* A final copy_to_user fault can occur after installation. */
 	if (err)
-		fscrypt_warn(file_inode(filp), "Add-key ioctl failed (%d)", err);
+		pr_warn_ratelimited("fscrypt (%s): Add-key ioctl failed (%d)\n",
+				    file_inode(filp)->i_sb->s_id, err);
 	return err;
 }
 EXPORT_SYMBOL_GPL(fscrypt_ioctl_add_key);

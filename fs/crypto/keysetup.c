@@ -10,6 +10,7 @@
 
 #include <crypto/skcipher.h>
 #include <linux/key.h>
+#include <linux/ratelimit.h>
 
 #include "fscrypt_private.h"
 
@@ -427,8 +428,10 @@ static int setup_file_encryption_key(struct fscrypt_info *ci,
 		if (key != ERR_PTR(-ENOKEY) ||
 		    ci->ci_policy.version != FSCRYPT_POLICY_V1) {
 			if (S_ISDIR(ci->ci_inode->i_mode))
-				fscrypt_warn(ci->ci_inode, "Directory key lookup failed (%ld)",
-					     PTR_ERR(key));
+				pr_info_ratelimited("fscrypt (%s): directory key lookup (%ld), policy=%u flags=%#x\n",
+						    ci->ci_inode->i_sb->s_id, PTR_ERR(key),
+						    ci->ci_policy.version,
+						    fscrypt_policy_flags(&ci->ci_policy));
 			return PTR_ERR(key);
 		}
 
@@ -444,8 +447,8 @@ static int setup_file_encryption_key(struct fscrypt_info *ci,
 		 */
 		err = fscrypt_setup_v1_file_key_via_subscribed_keyrings(ci);
 		if (err && S_ISDIR(ci->ci_inode->i_mode))
-			fscrypt_warn(ci->ci_inode, "Legacy directory key setup failed (%d)",
-				     err);
+			pr_info_ratelimited("fscrypt (%s): legacy directory key setup (%d)\n",
+					    ci->ci_inode->i_sb->s_id, err);
 		return err;
 	}
 
@@ -467,11 +470,8 @@ static int setup_file_encryption_key(struct fscrypt_info *ci,
 	 * policies it's also required for the KDF to work at all.
 	 */
 	if (mk->mk_secret.size < ci->ci_mode->keysize) {
-		fscrypt_warn(NULL,
-			     "key with %s %*phN is too short (got %u bytes, need %u+ bytes)",
-			     master_key_spec_type(&mk_spec),
-			     master_key_spec_len(&mk_spec), (u8 *)&mk_spec.u,
-			     mk->mk_secret.size, ci->ci_mode->keysize);
+		pr_warn_ratelimited("fscrypt (%s): master key too short for %s\n",
+				    ci->ci_inode->i_sb->s_id, ci->ci_mode->friendly_name);
 		err = -ENOKEY;
 		goto out_release_key;
 	}
@@ -600,8 +600,18 @@ int fscrypt_get_encryption_info(struct inode *inode)
 	crypt_info->ci_mode = mode;
 
 	res = setup_file_encryption_key(crypt_info, &master_key);
-	if (res)
+	if (res) {
+		/*
+		 * Missing keys are expected before unlock. Keep real failures
+		 * independent of the shared fscrypt message rate limit.
+		 */
+		if (res != -ENOKEY)
+			pr_warn_ratelimited("fscrypt (%s): key setup failed (%d), policy=%u mode=%s flags=%#x\n",
+					    inode->i_sb->s_id, res, crypt_info->ci_policy.version,
+					    mode->friendly_name,
+					    fscrypt_policy_flags(&crypt_info->ci_policy));
 		goto out;
+	}
 
 	if (cmpxchg_release(&inode->i_crypt_info, NULL, crypt_info) == NULL) {
 		if (master_key) {
