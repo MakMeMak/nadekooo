@@ -2,6 +2,7 @@
 #ifndef _MMC_CORE_BLOCK_H
 #define _MMC_CORE_BLOCK_H
 
+struct mmc_card;
 struct mmc_queue;
 struct request;
 
@@ -44,6 +45,15 @@ struct mmc_blk_data {
 	struct dentry *ext_csd_dentry;
 };
 
+
+#if IS_REACHABLE(CONFIG_MMC_BLOCK)
+int mmc_blk_switch_rpmb(struct mmc_card *card, bool enter);
+#else
+static inline int mmc_blk_switch_rpmb(struct mmc_card *card, bool enter)
+{
+	return -ENODEV;
+}
+#endif
 
 void mmc_blk_cqe_recovery(struct mmc_queue *mq);
 

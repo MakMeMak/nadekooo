@@ -38,6 +38,7 @@
 #include <linux/mmc/mmc.h>
 #include <linux/mmc/sd.h>
 #include "queue.h"
+#include "block.h"
 #include "mmc_ops.h"
 #include "core.h"
 #include "card.h"
@@ -231,45 +232,7 @@ int rpmb_cal_hmac(struct rpmb_frame *frame, int blk_cnt, u8 *key, u8 *key_mac)
 }
 #endif
 
-/*
- * CHECK THIS!!! Copy from block.c mmc_blk_data structure.
- */
-struct emmc_rpmb_blk_data {
-	spinlock_t lock;
-	struct device	*parent;
-	struct gendisk *disk;
-	struct mmc_queue queue;
-	struct list_head part;
-	struct list_head rpmbs;
-
-	unsigned int flags;
-	unsigned int usage;
-	unsigned int read_only;
-	unsigned int part_type;
-	/* unsigned int name_idx; */
-	unsigned int reset_done;
-
-	/*
-	 * Only set in main mmc_blk_data associated
-	 * with mmc_card with mmc_set_drvdata, and keeps
-	 * track of the current selected device partition.
-	 */
-	unsigned int part_curr;
-	struct device_attribute force_ro;
-	struct device_attribute power_ro_lock;
-	int area_type;
-};
-
-struct emmc_rpmb_data {
-	struct device dev;
-	struct cdev chrdev;
-	int id;
-	unsigned int part_index;
-	struct emmc_rpmb_blk_data *md;
-	struct list_head node;
-};
-
-static void rpmb_dump_frame(u8 *data_frame)
+static void __maybe_unused rpmb_dump_frame(u8 *data_frame)
 {
 	MSG(DBG_INFO, "mac, frame[196] = 0x%x\n", data_frame[196]);
 	MSG(DBG_INFO, "mac, frame[197] = 0x%x\n", data_frame[197]);
@@ -292,65 +255,6 @@ static void rpmb_dump_frame(u8 *data_frame)
 	MSG(DBG_INFO, "result, frame[509] = 0x%x\n", data_frame[509]);
 	MSG(DBG_INFO, "type, frame[510] = 0x%x\n", data_frame[510]);
 	MSG(DBG_INFO, "type, frame[511] = 0x%x\n", data_frame[511]);
-}
-
-/*
- * CHECK THIS!!! Copy from block.c mmc_blk_part_switch.
- * Since it is static inline function, we cannot extern to use it.
- * For syncing block data, this is the only way.
- */
-int emmc_rpmb_switch(struct mmc_card *card, struct emmc_rpmb_blk_data *md)
-{
-	int ret;
-	struct emmc_rpmb_blk_data *main_md = dev_get_drvdata(&card->dev);
-
-	if (main_md->part_curr == md->part_type)
-		return 0;
-
-#if defined(CONFIG_MTK_EMMC_CQ_SUPPORT) || defined(CONFIG_MTK_EMMC_HW_CQ)
-	if (mmc_card_cmdq(card)) {
-		ret = mmc_cmdq_disable(card);
-		if (ret) {
-			MSG(ERR, "CQ disabled failed!!!(%x)\n", ret);
-			return ret;
-		}
-		mmc_card_clr_cmdq(card);
-	}
-#endif
-
-	if (mmc_card_mmc(card)) {
-		u8 part_config = card->ext_csd.part_config;
-
-		part_config &= ~EXT_CSD_PART_CONFIG_ACC_MASK;
-		part_config |= md->part_type;
-
-		ret = mmc_switch(card, EXT_CSD_CMD_SET_NORMAL,
-				 EXT_CSD_PART_CONFIG, part_config,
-				 card->ext_csd.part_time);
-		if (ret)
-			return ret;
-
-		card->ext_csd.part_config = part_config;
-	}
-
-#if defined(CONFIG_MTK_EMMC_CQ_SUPPORT) || defined(CONFIG_MTK_EMMC_HW_CQ)
-	/* enable cmdq at user partition */
-	if (!mmc_card_cmdq(card)
-	&& (md->part_type <= 0)) {
-		ret = mmc_cmdq_enable(card);
-		if (ret)
-			pr_notice("%s enable CMDQ error %d, so just work without CMDQ\n",
-					mmc_hostname(card->host), ret);
-		else
-			mmc_card_set_cmdq(card);
-	}
-#endif
-
-#if defined(CONFIG_MTK_EMMC_HW_CQ)
-	card->part_curr = md->part_type;
-#endif
-	main_md->part_curr = md->part_type;
-	return 0;
 }
 
 static int emmc_rpmb_send_command(
@@ -415,17 +319,14 @@ static int emmc_rpmb_send_command(
 
 	mmc_wait_for_req(card->host, &mrq);
 
-	if (req_type != RPMB_REQ)
+	if (!sbc.error && !cmd.error && !data.error &&
+	    data.bytes_xfered != 512 * blks)
+		data.error = -EIO;
+	if (req_type != RPMB_REQ && !sbc.error && !cmd.error && !data.error)
 		sg_copy_to_buffer(&sg, 1, buf, 512 * blks);
 
-	kfree(transfer_buf);
-
-	if (cmd.error)
-		return cmd.error;
-	if (data.error)
-		return data.error;
-
-	return 0;
+	kzfree(transfer_buf);
+	return sbc.error ?: cmd.error ?: data.error;
 }
 
 
@@ -494,61 +395,27 @@ out:
 
 int emmc_rpmb_req_handle(struct mmc_card *card, struct emmc_rpmb_req *rpmb_req)
 {
-	struct emmc_rpmb_blk_data *md = NULL, *part_md;
-	int ret;
-	struct emmc_rpmb_data *rpmb;
-	struct list_head *pos;
+	int ret, restore;
 
-	part_md = vzalloc(sizeof(struct emmc_rpmb_blk_data));
-	if (!part_md)
-		return -ENOMEM;
-	/* rpmb_dump_frame(rpmb_req->data_frame); */
-	md = dev_get_drvdata(&card->dev);
-	list_for_each(pos, &md->rpmbs) {
-		rpmb = list_entry(pos, struct emmc_rpmb_data, node);
-		if (rpmb) {
-			part_md->part_type = EXT_CSD_PART_CONFIG_ACC_RPMB;
-			break;
-		}
-	}
-
-	/*  MSG(INFO, "%s start.\n", __func__); */
+	if (!card || !rpmb_req || !rpmb_req->data_frame || !rpmb_req->blk_cnt)
+		return -EINVAL;
+	if (rpmb_req->blk_cnt > card->host->max_blk_count ||
+	    rpmb_req->blk_cnt > card->host->max_req_size / 512)
+		return -EMSGSIZE;
 
 	mmc_get_card(card, NULL);
-
-	/*
-	 * STEP1: Switch to RPMB partition.
-	 */
-	ret = emmc_rpmb_switch(card, part_md);
-	if (ret) {
-		MSG(ERR, "%s emmc_rpmb_switch failed. (%x)\n", __func__, ret);
-		goto error;
+	ret = mmc_blk_switch_rpmb(card, true);
+	if (!ret) {
+		ret = emmc_rpmb_req_start(card, rpmb_req);
+		restore = mmc_blk_switch_rpmb(card, false);
+		if (restore) {
+			pr_err_ratelimited("%s: RPMB restore failed (%d)\n",
+					   mmc_hostname(card->host), restore);
+			if (!ret)
+				ret = restore;
+		}
 	}
-
-	/* MSG(INFO, "%s, emmc_rpmb_switch success.\n", __func__); */
-
-	/*
-	 * STEP2: Start request. (CMD23, CMD25/18 procedure)
-	 */
-	ret = emmc_rpmb_req_start(card, rpmb_req);
-	if (ret) {
-		MSG(ERR, "%s emmc_rpmb_req_start failed!! (%x)\n",
-			__func__, ret);
-		goto error;
-	}
-
-	/* MSG(INFO, "%s end.\n", __func__); */
-
-error:
-	ret = emmc_rpmb_switch(card, dev_get_drvdata(&card->dev));
-	if (ret)
-		MSG(ERR, "%s emmc_rpmb_switch main failed. (%x)\n",
-			__func__, ret);
-
 	mmc_put_card(card, NULL);
-
-	rpmb_dump_frame(rpmb_req->data_frame);
-	vfree(part_md);
 	return ret;
 }
 
@@ -2045,6 +1912,10 @@ int ut_rpmb_req_read_data(struct mmc_card *card,
 	struct emmc_rpmb_req rpmb_req;
 	int ret;
 
+	/* The MMC request stores the transfer count in 16 bits. */
+	if (!blk_cnt || blk_cnt > U16_MAX)
+		return -EINVAL;
+
 	rpmb_req.type = RPMB_READ_DATA;
 	rpmb_req.blk_cnt = blk_cnt;
 	rpmb_req.data_frame = (u8 *)param;
@@ -2063,6 +1934,10 @@ int ut_rpmb_req_write_data(struct mmc_card *card,
 {
 	struct emmc_rpmb_req rpmb_req;
 	int ret;
+
+	/* The MMC request stores the transfer count in 16 bits. */
+	if (!blk_cnt || blk_cnt > U16_MAX)
+		return -EINVAL;
 
 	rpmb_req.type = RPMB_WRITE_DATA;
 	rpmb_req.blk_cnt = blk_cnt;

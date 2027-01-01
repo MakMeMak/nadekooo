@@ -931,7 +931,11 @@ static inline int mmc_blk_part_switch(struct mmc_card *card,
 				 EXT_CSD_PART_CONFIG, part_config,
 				 card->ext_csd.part_time);
 		if (ret) {
-			mmc_blk_part_switch_post(card, part_type);
+			int restore = mmc_blk_part_switch_post(card, part_type);
+
+			if (restore)
+				pr_err_ratelimited("%s: CMDQ rollback failed (%d)\n",
+						   mmc_hostname(card->host), restore);
 			return ret;
 		}
 
@@ -943,6 +947,27 @@ static inline int mmc_blk_part_switch(struct mmc_card *card,
 	main_md->part_curr = part_type;
 	return ret;
 }
+
+/* Called with the card claimed by the MediaTek secure storage driver. */
+int mmc_blk_switch_rpmb(struct mmc_card *card, bool enter)
+{
+	struct mmc_blk_data *md = dev_get_drvdata(&card->dev);
+
+	if (!md || !mmc_card_mmc(card) || mmc_card_removed(card) ||
+	    mmc_card_suspended(card))
+		return -ENODEV;
+	if (enter && list_empty(&md->rpmbs))
+		return -ENODEV;
+	/* A reset can invalidate a cached RPMB selection. */
+	if (enter && md->part_curr == EXT_CSD_PART_CONFIG_ACC_RPMB &&
+	    (card->ext_csd.part_config & EXT_CSD_PART_CONFIG_ACC_MASK) !=
+	    EXT_CSD_PART_CONFIG_ACC_RPMB)
+		return -EIO;
+
+	return mmc_blk_part_switch(card, enter ? EXT_CSD_PART_CONFIG_ACC_RPMB :
+				   md->part_type);
+}
+EXPORT_SYMBOL_GPL(mmc_blk_switch_rpmb);
 
 static int mmc_sd_num_wr_blocks(struct mmc_card *card, u32 *written_blocks)
 {
@@ -1075,6 +1100,7 @@ static void mmc_blk_issue_drv_op(struct mmc_queue *mq, struct request *req)
 	struct mmc_blk_data *md = mq->blkdata;
 	struct mmc_blk_ioc_data **idata;
 	bool rpmb_ioctl;
+	int restore = 0;
 	u8 **ext_csd;
 	u32 status;
 	int ret;
@@ -1100,9 +1126,15 @@ static void mmc_blk_issue_drv_op(struct mmc_queue *mq, struct request *req)
 		}
 		/* Always switch back to main area after RPMB access */
 		if (rpmb_ioctl)
-			mmc_blk_part_switch(card, 0);
+			restore = mmc_blk_part_switch(card, 0);
 		else if (card->reenable_cmdq && !card->ext_csd.cmdq_en)
-			mmc_cmdq_enable(card);
+			restore = mmc_cmdq_enable(card);
+		if (restore) {
+			pr_err_ratelimited("%s: queue restore failed (%d)\n",
+					   mmc_hostname(card->host), restore);
+			if (!ret)
+				ret = restore;
+		}
 		break;
 	case MMC_DRV_OP_BOOT_WP:
 		ret = mmc_switch(card, EXT_CSD_CMD_SET_NORMAL, EXT_CSD_BOOT_WP,
@@ -2416,9 +2448,20 @@ enum mmc_issued mmc_blk_mq_issue_rq(struct mmc_queue *mq, struct request *req)
 	struct mmc_host *host = card->host;
 	int ret;
 
+	/* mmc_get_card() cannot propagate a failed runtime resume. */
+	if (unlikely(mmc_card_suspended(card)))
+		return MMC_REQ_FAILED_TO_START;
 	ret = mmc_blk_part_switch(card, md->part_type);
 	if (ret)
 		return MMC_REQ_FAILED_TO_START;
+#ifdef CONFIG_MTK_EMMC_CQ_SUPPORT
+	/* A previous ioctl may have switched back but failed to restore CMDQ. */
+	if (unlikely(mq->use_swcq && !card->ext_csd.cmdq_en)) {
+		if (!card->reenable_cmdq || atomic_read(&host->areq_cnt) ||
+		    mmc_cmdq_enable(card))
+			return MMC_REQ_FAILED_TO_START;
+	}
+#endif
 
 	switch (mmc_issue_type(mq, req)) {
 	case MMC_ISSUE_SYNC:

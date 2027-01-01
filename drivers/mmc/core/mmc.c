@@ -1746,12 +1746,14 @@ static int mmc_init_card(struct mmc_host *host, u32 ocr,
 	 * Ensure eMMC user default partition is enabled
 	 */
 	if (card->ext_csd.part_config & EXT_CSD_PART_CONFIG_ACC_MASK) {
-		card->ext_csd.part_config &= ~EXT_CSD_PART_CONFIG_ACC_MASK;
+		u8 user = card->ext_csd.part_config & ~EXT_CSD_PART_CONFIG_ACC_MASK;
+
+		/* Never report the user area active after a rejected switch. */
 		err = mmc_switch(card, EXT_CSD_CMD_SET_NORMAL, EXT_CSD_PART_CONFIG,
-				 card->ext_csd.part_config,
-				 card->ext_csd.part_time);
-		if (err && err != -EBADMSG)
+				 user, card->ext_csd.part_time);
+		if (err)
 			goto free_card;
+		card->ext_csd.part_config = user;
 	}
 
 	/*
@@ -1882,19 +1884,29 @@ static int mmc_init_card(struct mmc_host *host, u32 ocr,
 	}
 
 #ifdef CONFIG_MTK_EMMC_CQ_SUPPORT
-	if (card->ext_csd.cmdq_support && host->caps2 & MMC_CAP2_SWCQ) {
-		err = mmc_cmdq_enable(card);
-		if (err && err != -EBADMSG)
+	if (host->caps2 & MMC_CAP2_SWCQ) {
+		mmc_card_clr_cmdq(card);
+		if (!oldcard)
+			host->swcq_enabled = false;
+		if (oldcard && host->swcq_enabled &&
+		    (!card->ext_csd.cmdq_support || !card->ext_csd.cmdq_depth)) {
+			err = -EIO;
 			goto free_card;
-		if (err) {
-			pr_info("%s: Enabling SWCMDQ failed\n",
-				mmc_hostname(card->host));
-			card->ext_csd.cmdq_support = false;
-			card->ext_csd.cmdq_depth = 0;
-			err = 0;
-		} else {
-			host->swcq_enabled = true;
-			mmc_card_set_cmdq(card);
+		}
+		if (card->ext_csd.cmdq_support) {
+			err = mmc_cmdq_enable(card);
+			if (err) {
+				pr_err_ratelimited("%s: SWCMDQ enable failed (%d)\n",
+						   mmc_hostname(host), err);
+				/* An existing queue cannot change dispatch mode. */
+				if (err != -EBADMSG || oldcard)
+					goto free_card;
+				card->ext_csd.cmdq_support = false;
+				card->ext_csd.cmdq_depth = 0;
+				err = 0;
+			} else {
+				host->swcq_enabled = true;
+			}
 		}
 	}
 #endif
@@ -2124,7 +2136,10 @@ static int _mmc_resume(struct mmc_host *host)
 
 	mmc_power_up(host, host->card->ocr);
 	err = mmc_init_card(host, host->card->ocr, host->card);
-	mmc_card_clr_suspended(host->card);
+	if (!err)
+		mmc_card_clr_suspended(host->card);
+	else
+		mmc_power_off(host);
 
 out:
 	mmc_release_host(host);
@@ -2191,7 +2206,7 @@ static int mmc_runtime_resume(struct mmc_host *host)
 		pr_err("%s: error %d doing runtime resume\n",
 			mmc_hostname(host), err);
 
-	return 0;
+	return err;
 }
 
 static int mmc_can_reset(struct mmc_card *card)

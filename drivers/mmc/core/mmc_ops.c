@@ -987,15 +987,35 @@ static int mmc_cmdq_switch(struct mmc_card *card, bool enable)
 
 	err = mmc_switch(card, EXT_CSD_CMD_SET_NORMAL, EXT_CSD_CMDQ_MODE_EN,
 			 val, card->ext_csd.generic_cmd6_time);
-	if (!err)
+	if (!err) {
 		card->ext_csd.cmdq_en = enable;
+#ifdef CONFIG_MTK_EMMC_CQ_SUPPORT
+		/* The MediaTek host also tests the card state during I/O. */
+		if (card->host->caps2 & MMC_CAP2_SWCQ) {
+			if (enable)
+				mmc_card_set_cmdq(card);
+			else
+				mmc_card_clr_cmdq(card);
+		}
+#endif
+	}
 
 	return err;
 }
 
 int mmc_cmdq_enable(struct mmc_card *card)
 {
-	return mmc_cmdq_switch(card, true);
+	int err = mmc_cmdq_switch(card, true);
+
+#ifdef CONFIG_MTK_EMMC_CQ_SUPPORT
+	/*
+	 * Retry only a rejected mode switch on an established queue.
+	 * Never repeat the associated transfer or an ambiguous timeout.
+	 */
+	if (err == -EBADMSG && card->host->swcq_enabled)
+		err = mmc_cmdq_switch(card, true);
+#endif
+	return err;
 }
 EXPORT_SYMBOL_GPL(mmc_cmdq_enable);
 

@@ -518,7 +518,7 @@ static int mmc_reset_for_cmdq(struct mmc_host *host)
 	emmc_resetting_when_cmdq = 1;
 	err = mmc_hw_reset(host);
 	/* Ensure we switch back to the correct partition */
-	if (err != -EOPNOTSUPP) {
+	if (!err) {
 		u8 part_config = host->card->ext_csd.part_config;
 
 		part_config &= ~EXT_CSD_PART_CONFIG_ACC_MASK;
