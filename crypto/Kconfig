@@ -420,6 +420,17 @@ config CRYPTO_CBC
 	  CBC: Cipher Block Chaining mode
 	  This block cipher algorithm is required for IPSec.
 
+config CRYPTO_ESSIV
+	tristate "ESSIV for AES-CBC with SHA-256"
+	select CRYPTO_CBC
+	select CRYPTO_AES
+	select CRYPTO_SHA256
+	help
+	  Support the AES-CBC-ESSIV file contents mode used by fscrypt.
+	  This registers essiv(cbc(aes),sha256) for both filesystem
+	  encryption and software fallback on inline encryption devices.
+	  It does not change the encryption policy of existing files.
+
 config CRYPTO_CFB
 	tristate "CFB support"
 	select CRYPTO_BLKCIPHER

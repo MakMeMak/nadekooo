@@ -4,7 +4,8 @@
  * ext4 or F2FS. Use a fresh key and directory per case. Only v1 requires
  * CAP_SYS_ADMIN. Set FSCRYPT_TEST_ICE=1 on a vendor inlinecrypt mount
  * or FSCRYPT_TEST_IV_INO=1 on a filesystem with stable inode numbers
- * to require the corresponding optional cases.
+ * to require the corresponding optional cases. FSCRYPT_TEST_ESSIV=1
+ * also checks AES-128-CBC-ESSIV with CTS filenames for both policies.
  */
 #define _GNU_SOURCE
 #include <dirent.h>
@@ -109,6 +110,10 @@ static int round_trip(int root, const struct test_case *test)
 	p2.flags = test->flags;
 	if (adiantum)
 		p2.filenames_encryption_mode = FSCRYPT_MODE_ADIANTUM;
+	if (test->contents == FSCRYPT_MODE_AES_128_CBC) {
+		p1.filenames_encryption_mode = FSCRYPT_MODE_AES_128_CTS;
+		p2.filenames_encryption_mode = FSCRYPT_MODE_AES_128_CTS;
+	}
 	if (getrandom(add->raw, add->raw_size, 0) != add->raw_size ||
 	    getrandom(data, sizeof(data), 0) != sizeof(data))
 		goto out;
@@ -232,6 +237,10 @@ int main(void)
 		{ "v2 AES", FSCRYPT_POLICY_V2, FSCRYPT_MODE_AES_256_XTS },
 		{ "v2 Adiantum", FSCRYPT_POLICY_V2, FSCRYPT_MODE_ADIANTUM,
 		  FSCRYPT_POLICY_FLAG_DIRECT_KEY },
+		{ "v1 CBC-ESSIV", FSCRYPT_POLICY_V1, FSCRYPT_MODE_AES_128_CBC,
+		  0, "FSCRYPT_TEST_ESSIV" },
+		{ "v2 CBC-ESSIV", FSCRYPT_POLICY_V2, FSCRYPT_MODE_AES_128_CBC,
+		  0, "FSCRYPT_TEST_ESSIV" },
 		{ "v1 ICE", FSCRYPT_POLICY_V1, FSCRYPT_MODE_PRIVATE, 0,
 		  "FSCRYPT_TEST_ICE" },
 		{ "v2 IV32", FSCRYPT_POLICY_V2, FSCRYPT_MODE_AES_256_XTS,
