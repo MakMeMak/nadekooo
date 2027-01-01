@@ -85,6 +85,10 @@ struct mmc_ios {
 struct mmc_host;
 
 struct mmc_host_ops {
+#ifdef CONFIG_MTK_EMMC_CQ_SUPPORT
+	/* Quiesce expired DMA before reporting a lost completion. */
+	void	(*swcq_timeout)(struct mmc_host *host, struct mmc_request *req);
+#endif
 	/*
 	 * It is optional for the host to implement pre_req and post_req in
 	 * order to support double buffering of requests (prepare one

@@ -102,8 +102,11 @@ void msdc_set_bad_card_and_remove(struct msdc_host *host)
 			 * it will cause dead lock
 			 */
 			ERR_MSG("Schedule msdc_remove_card");
-			schedule_delayed_work(&host->remove_card,
-				msecs_to_jiffies(200));
+			spin_lock_irqsave(&host->remove_bad_card, flags);
+			if (!host->removing)
+				schedule_delayed_work(&host->remove_card,
+						      msecs_to_jiffies(200));
+			spin_unlock_irqrestore(&host->remove_bad_card, flags);
 		}
 
 		if (host->block_bad_card)

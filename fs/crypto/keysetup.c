@@ -425,8 +425,12 @@ static int setup_file_encryption_key(struct fscrypt_info *ci,
 	key = fscrypt_find_master_key(ci->ci_inode->i_sb, &mk_spec);
 	if (IS_ERR(key)) {
 		if (key != ERR_PTR(-ENOKEY) ||
-		    ci->ci_policy.version != FSCRYPT_POLICY_V1)
+		    ci->ci_policy.version != FSCRYPT_POLICY_V1) {
+			if (S_ISDIR(ci->ci_inode->i_mode))
+				fscrypt_warn(ci->ci_inode, "Directory key lookup failed (%ld)",
+					     PTR_ERR(key));
 			return PTR_ERR(key);
+		}
 
 		err = fscrypt_select_encryption_impl(ci, false);
 		if (err)
@@ -438,7 +442,11 @@ static int setup_file_encryption_key(struct fscrypt_info *ci,
 		 * to before the search of ->s_master_keys, since users
 		 * shouldn't be able to override filesystem-level keys.
 		 */
-		return fscrypt_setup_v1_file_key_via_subscribed_keyrings(ci);
+		err = fscrypt_setup_v1_file_key_via_subscribed_keyrings(ci);
+		if (err && S_ISDIR(ci->ci_inode->i_mode))
+			fscrypt_warn(ci->ci_inode, "Legacy directory key setup failed (%d)",
+				     err);
+		return err;
 	}
 
 	mk = key->payload.data[0];
@@ -446,6 +454,8 @@ static int setup_file_encryption_key(struct fscrypt_info *ci,
 
 	/* Has the secret been removed (via FS_IOC_REMOVE_ENCRYPTION_KEY)? */
 	if (!is_master_key_secret_present(&mk->mk_secret)) {
+		if (S_ISDIR(ci->ci_inode->i_mode))
+			fscrypt_warn(ci->ci_inode, "Directory key was removed");
 		err = -ENOKEY;
 		goto out_release_key;
 	}

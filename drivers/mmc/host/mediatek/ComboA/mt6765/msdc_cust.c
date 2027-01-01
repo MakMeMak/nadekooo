@@ -357,6 +357,12 @@ static int msdc_sd_event(struct notifier_block *nb,
 	return NOTIFY_OK;
 }
 
+void msdc_cancel_oc_work(struct msdc_host *host)
+{
+	if (host->id == 1)
+		cancel_work_sync(&sd_oc.work);
+}
+
 static void sdcard_oc_handler(struct work_struct *work)
 {
 	msdc_sd_power_off();
@@ -486,50 +492,36 @@ int msdc_get_ccf_clk_pointer(struct platform_device *pdev,
 		MSDC0_HCLK_NAME, MSDC1_HCLK_NAME, MSDC3_HCLK_NAME
 	};
 
+	int ret;
+
 	host->clk_ctl = devm_clk_get(&pdev->dev, clk_names[pdev->id]);
-	if  (hclk_names[pdev->id])
+	if (IS_ERR(host->clk_ctl))
+		return PTR_ERR(host->clk_ctl);
+	if (hclk_names[pdev->id]) {
 		host->hclk_ctl = devm_clk_get(&pdev->dev, hclk_names[pdev->id]);
-
-	if (IS_ERR(host->clk_ctl)) {
-		pr_notice("[msdc%d] can not get clock control\n", pdev->id);
-		return 1;
+		if (IS_ERR(host->hclk_ctl))
+			return PTR_ERR(host->hclk_ctl);
 	}
-	if (clk_prepare_enable(host->clk_ctl)) {
-		pr_notice("[msdc%d] can not prepare clock control\n", pdev->id);
-		return 1;
-	}
-
-	if (hclk_names[pdev->id] && IS_ERR(host->hclk_ctl)) {
-		pr_notice("[msdc%d] can not get clock control\n", pdev->id);
-		return 1;
-	}
-	if (hclk_names[pdev->id] && clk_prepare_enable(host->hclk_ctl)) {
-		pr_notice("[msdc%d] can not prepare hclock control\n",
-			pdev->id);
-		return 1;
-	}
-
 #if defined(CONFIG_MTK_HW_FDE) || defined(CONFIG_MMC_CRYPTO)
 	if (pdev->id == 0) {
-		host->aes_clk_ctl = devm_clk_get(&pdev->dev,
-			MSDC0_AES_CLK_NAME);
-		if (IS_ERR(host->aes_clk_ctl)) {
-			pr_notice("[msdc%d] can not get aes clock control\n",
-				pdev->id);
-			WARN_ON(1);
-			return 1;
-		}
-		if (clk_prepare_enable(host->aes_clk_ctl)) {
-			pr_notice(
-				"[msdc%d] can not prepare aes clock control\n",
-				pdev->id);
-			WARN_ON(1);
-			return 1;
-		}
+		host->aes_clk_ctl = devm_clk_get(&pdev->dev, MSDC0_AES_CLK_NAME);
+		if (IS_ERR(host->aes_clk_ctl))
+			return PTR_ERR(host->aes_clk_ctl);
 	}
 #endif
-
-	return 0;
+	ret = clk_prepare_enable(host->clk_ctl);
+	if (ret)
+		return ret;
+	ret = clk_prepare_enable(host->hclk_ctl);
+	if (ret)
+		goto disable_core;
+	ret = clk_prepare_enable(host->aes_clk_ctl);
+	if (!ret)
+		return 0;
+	clk_disable_unprepare(host->hclk_ctl);
+disable_core:
+	clk_disable_unprepare(host->clk_ctl);
+	return ret;
 }
 
 void msdc_select_clksrc(struct msdc_host *host, int clksrc)
@@ -551,20 +543,53 @@ void msdc_select_clksrc(struct msdc_host *host, int clksrc)
 void msdc_dump_clock_sts(char **buff, unsigned long *size,
 	struct seq_file *m, struct msdc_host *host);
 
-void msdc_clk_enable_and_stable(struct msdc_host *host)
+static int msdc_restore_clock(struct msdc_host *host)
 {
 	void __iomem *base = host->base;
 	u32 div, mode, hs400_div_dis;
 	u32 val;
-
-	msdc_clk_enable(host);
 
 	val = MSDC_READ32(MSDC_CFG);
 	GET_FIELD(val, CFG_CKDIV_SHIFT, CFG_CKDIV_MASK, div);
 	GET_FIELD(val, CFG_CKMOD_SHIFT, CFG_CKMOD_MASK, mode);
 	GET_FIELD(val, CFG_CKMOD_HS400_SHIFT, CFG_CKMOD_HS400_MASK,
 			hs400_div_dis);
-	msdc_clk_stable(host, mode, div, hs400_div_dis);
+	return msdc_clk_stable(host, mode, div, hs400_div_dis);
+}
+
+void msdc_clk_enable_and_stable(struct msdc_host *host)
+{
+	msdc_clk_enable(host);
+	msdc_restore_clock(host);
+}
+
+/* Runtime PM must unwind both clock references on resume failure. */
+int msdc_resume_clock(struct msdc_host *host)
+{
+	int ret;
+
+#ifndef CONFIG_MTK_MSDC_BRING_UP_BYPASS
+	ret = clk_enable(host->clk_ctl);
+	if (ret)
+		return ret;
+	ret = clk_enable(host->aes_clk_ctl);
+	if (ret)
+		goto disable_core;
+	ret = clk_enable(host->hclk_ctl);
+	if (ret)
+		goto disable_aes;
+#endif
+	ret = msdc_restore_clock(host);
+#ifndef CONFIG_MTK_MSDC_BRING_UP_BYPASS
+	if (!ret)
+		return 0;
+	clk_disable(host->hclk_ctl);
+disable_aes:
+	clk_disable(host->aes_clk_ctl);
+disable_core:
+	clk_disable(host->clk_ctl);
+#endif
+	return ret;
 }
 
 
@@ -1153,6 +1178,8 @@ int msdc_of_parse(struct platform_device *pdev, struct mmc_host *mmc)
 			pdev->dev.of_node->name);
 		return -1;
 	}
+	if (id >= ARRAY_SIZE(mtk_msdc_host))
+		return -EINVAL;
 	host->id = id;
 	pdev->id = id;
 #if defined(CONFIG_MTK_PMIC_WRAP)
@@ -1175,10 +1202,13 @@ int msdc_of_parse(struct platform_device *pdev, struct mmc_host *mmc)
 
 	host->mmc = mmc;
 	host->hw = kzalloc(sizeof(struct msdc_hw), GFP_KERNEL);
+	if (!host->hw)
+		return -ENOMEM;
 
 	/* iomap register */
 	host->base = of_iomap(np, 0);
 	if (!host->base) {
+		kfree(host->hw);
 		pr_notice("[msdc%d] of_iomap failed\n", mmc->index);
 		return -ENOMEM;
 	}
@@ -1186,7 +1216,11 @@ int msdc_of_parse(struct platform_device *pdev, struct mmc_host *mmc)
 	/* get irq # */
 	host->irq = irq_of_parse_and_map(np, 0);
 	pr_notice("[msdc%d] get irq # %d\n", host->id, host->irq);
-	WARN_ON(host->irq < 0);
+	if (host->irq <= 0) {
+		iounmap(host->base);
+		kfree(host->hw);
+		return -ENXIO;
+	}
 
 #if !defined(FPGA_PLATFORM)
 	/* get clk_src */
@@ -1226,9 +1260,11 @@ int msdc_of_parse(struct platform_device *pdev, struct mmc_host *mmc)
 	if (host->hw->host_function == MSDC_EMMC) {
 		np = of_find_compatible_node(NULL, NULL, "mediatek,msdc0_top");
 		host->base_top = of_iomap(np, 0);
+		of_node_put(np);
 	} else if (host->hw->host_function == MSDC_SD) {
 		np = of_find_compatible_node(NULL, NULL, "mediatek,msdc1_top");
 		host->base_top = of_iomap(np, 0);
+		of_node_put(np);
 	}
 
 	if (host->base_top)
@@ -1291,12 +1327,14 @@ int msdc_dt_init(struct platform_device *pdev, struct mmc_host *mmc)
 	if (gpio_base == NULL) {
 		np = of_find_compatible_node(NULL, NULL, "mediatek,gpio");
 		gpio_base = of_iomap(np, 0);
+		of_node_put(np);
 		pr_debug("of_iomap for gpio base @ 0x%p\n", gpio_base);
 	}
 
-	if (msdc_io_cfg_bases[id] == NULL) {
+	if (id < ARRAY_SIZE(ioconfig_names) && !msdc_io_cfg_bases[id]) {
 		np = of_find_compatible_node(NULL, NULL, ioconfig_names[id]);
 		msdc_io_cfg_bases[id] = of_iomap(np, 0);
+		of_node_put(np);
 		pr_debug("of_iomap for MSDC%d IOCFG base @ 0x%p\n",
 			id, msdc_io_cfg_bases[id]);
 	}

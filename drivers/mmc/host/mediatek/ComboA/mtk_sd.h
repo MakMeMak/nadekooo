@@ -343,6 +343,7 @@ struct msdc_host {
 
 	struct msdc_dma         dma;            /* dma channel */
 	u64                     dma_mask;
+	u64                     *saved_dma_mask;
 	int                     dma_xfer;       /* dma transfer mode */
 
 	u32                     timeout_ns;     /* data timeout ns */
@@ -405,6 +406,11 @@ struct msdc_host {
 	bool                    block_bad_card;
 	struct delayed_work     remove_card;    /* remove bad card */
 	u32                     data_timeout_ms;  /* timeout ms for worker */
+	/* Serialized with interrupt status sampling by reg_lock. */
+	bool                    dma_active;
+	unsigned long           dma_deadline;
+	bool                    host_added;
+	bool                    removing;
 	struct delayed_work     data_timeout_work;  /* data timeout worker */
 #ifdef SDIO_ERROR_BYPASS
 	int                     sdio_error;     /* sdio error can't recovery */

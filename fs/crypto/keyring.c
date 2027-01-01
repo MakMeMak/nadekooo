@@ -639,7 +639,7 @@ out_put:
  * For more details, see the "FS_IOC_ADD_ENCRYPTION_KEY" section of
  * Documentation/filesystems/fscrypt.rst.
  */
-int fscrypt_ioctl_add_key(struct file *filp, void __user *_uarg)
+static int do_add_key(struct file *filp, void __user *_uarg)
 {
 	struct super_block *sb = file_inode(filp)->i_sb;
 	struct fscrypt_add_key_arg __user *uarg = _uarg;
@@ -698,11 +698,8 @@ int fscrypt_ioctl_add_key(struct file *filp, void __user *_uarg)
 	}
 
 	err = add_master_key(sb, &secret, &arg.key_spec);
-	if (err) {
-		fscrypt_warn(file_inode(filp), "Master key installation failed (%d)",
-			     err);
+	if (err)
 		goto out_wipe_secret;
-	}
 
 	/* Return the key identifier to userspace, if applicable */
 	err = -EFAULT;
@@ -713,6 +710,16 @@ int fscrypt_ioctl_add_key(struct file *filp, void __user *_uarg)
 	err = 0;
 out_wipe_secret:
 	wipe_master_key_secret(&secret);
+	return err;
+}
+
+int fscrypt_ioctl_add_key(struct file *filp, void __user *arg)
+{
+	int err = do_add_key(filp, arg);
+
+	/* A final copy_to_user fault can occur after installation. */
+	if (err)
+		fscrypt_warn(file_inode(filp), "Add-key ioctl failed (%d)", err);
 	return err;
 }
 EXPORT_SYMBOL_GPL(fscrypt_ioctl_add_key);

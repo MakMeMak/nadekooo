@@ -18,6 +18,7 @@
 extern const struct of_device_id msdc_of_ids[];
 extern unsigned int cd_gpio;
 
+void msdc_cancel_oc_work(struct msdc_host *host);
 int msdc_dt_init(struct platform_device *pdev, struct mmc_host *mmc);
 
 /**************************************************************/
@@ -62,6 +63,7 @@ static inline int msdc_clk_enable(struct msdc_host *host) { return 0; }
 #define msdc_clk_disable(host)
 #define msdc_get_ccf_clk_pointer(pdev, host) (0)
 #define msdc_clk_enable_and_stable(host)
+static inline int msdc_resume_clock(struct msdc_host *host) { return 0; }
 #endif
 
 #if !defined(FPGA_PLATFORM)
@@ -97,6 +99,7 @@ void msdc_dump_clock_sts(char **buff, unsigned long *size,
 int msdc_get_ccf_clk_pointer(struct platform_device *pdev,
 	struct msdc_host *host);
 void msdc_clk_enable_and_stable(struct msdc_host *host);
+int msdc_resume_clock(struct msdc_host *host);
 #endif
 
 /**************************************************************/

@@ -471,7 +471,7 @@ int msdc_clk_stable(struct msdc_host *host, u32 mode, u32 div,
 		retry_cnt++;
 	} while (!retry);
 
-	return 0;
+	return retry ? 0 : -ETIMEDOUT;
 }
 
 #define msdc_irq_save(val) \
@@ -2482,21 +2482,20 @@ static void msdc_dma_start(struct msdc_host *host)
 	if (host->autocmd & MSDC_AUTOCMD12)
 		wints |= MSDC_INT_ACMDCRCERR | MSDC_INT_ACMDTMO
 			| MSDC_INT_ACMDRDY;
-	MSDC_SET_FIELD(MSDC_DMA_CTRL, MSDC_DMA_CTRL_START, 1);
-
+	/* Publish ownership and arm the watchdog before IRQ can finish DMA. */
 	spin_lock_irqsave(&host->reg_lock, flags);
+	host->dma_active = true;
+	host->data_timeout_ms = 0;
+	if (host->data && msdc_use_async_dma(host->data->host_cookie) &&
+	    !host->tuning_in_progress) {
+		host->data_timeout_ms = DATA_TIMEOUT_MS;
+		host->dma_deadline = jiffies + msecs_to_jiffies(DATA_TIMEOUT_MS);
+		mod_delayed_work(system_wq, &host->data_timeout_work,
+				 msecs_to_jiffies(DATA_TIMEOUT_MS));
+	}
+	MSDC_SET_FIELD(MSDC_DMA_CTRL, MSDC_DMA_CTRL_START, 1);
 	MSDC_SET_BIT32(MSDC_INTEN, wints);
 	spin_unlock_irqrestore(&host->reg_lock, flags);
-
-	N_MSG(DMA, "DMA start");
-	/* Schedule delayed work to check if data0 keeps busy */
-	if (host->data) {
-		host->data_timeout_ms = DATA_TIMEOUT_MS;
-		schedule_delayed_work(&host->data_timeout_work,
-			msecs_to_jiffies(host->data_timeout_ms));
-		N_MSG(DMA, "DMA Data Busy Timeout:%u ms, schedule_delayed_work",
-			host->data_timeout_ms);
-	}
 
 	host->dma_cnt++;
 	host->start_dma_time = sched_clock();
@@ -2512,13 +2511,12 @@ static void msdc_dma_stop(struct msdc_host *host)
 	u32 wints = MSDC_INT_XFER_COMPL | MSDC_INT_DATTMO | MSDC_INT_DATCRCERR;
 	unsigned long flags;
 
-	/* Clear DMA data busy timeout */
-	if (host->data) {
-		cancel_delayed_work(&host->data_timeout_work);
-		N_MSG(DMA, "DMA Data Busy Timeout:%u ms, cancel_delayed_work",
-			host->data_timeout_ms);
-		host->data_timeout_ms = 0; /* clear timeout */
-	}
+	spin_lock_irqsave(&host->reg_lock, flags);
+	host->dma_active = false;
+	host->data_timeout_ms = 0;
+	spin_unlock_irqrestore(&host->reg_lock, flags);
+	cancel_delayed_work(&host->data_timeout_work);
+	wints |= MSDC_INT_GPDCSERR | MSDC_INT_BDCSERR;
 
 	/* handle autocmd12 error in msdc_irq */
 	if (host->autocmd & MSDC_AUTOCMD12)
@@ -2695,10 +2693,13 @@ static void msdc_dma_setup(struct msdc_host *host, struct msdc_dma *dma,
 static void msdc_dma_clear(struct msdc_host *host)
 {
 	void __iomem *base = host->base;
+	unsigned long flags;
 
+	spin_lock_irqsave(&host->reg_lock, flags);
 	host->data = NULL;
 	host->mrq = NULL;
 	host->dma_xfer = 0;
+	spin_unlock_irqrestore(&host->reg_lock, flags);
 	msdc_dma_off();
 	host->dma.used_bd = 0;
 	host->dma.used_gpd = 0;
@@ -2832,6 +2833,12 @@ int msdc_rw_cmd_using_sync_dma(struct mmc_host *mmc, struct mmc_command *cmd,
 
 	spin_unlock(&host->lock);
 	if (!wait_for_completion_timeout(&host->xfer_done, DAT_TIMEOUT)) {
+		/* Drain a racing handler before resetting or unmapping. */
+		spin_lock_irqsave(&host->reg_lock, flags);
+		host->dma_active = false;
+		spin_unlock_irqrestore(&host->reg_lock, flags);
+		synchronize_irq(host->irq);
+		data->bytes_xfered = 0;
 		ERR_MSG("XXX CMD<%d> ARG<0x%x> wait xfer_done<%d> timeout!!",
 			cmd->opcode, cmd->arg, data->blocks * data->blksz);
 
@@ -3380,11 +3387,17 @@ static int msdc_cq_cmd_wait_xfr_done(struct msdc_host *host)
 		msleep(100);
 		if (time_after(jiffies, polling_tmo)) {
 			if (!timeout && atomic_read(&host->mmc->is_data_dma)) {
+				unsigned long flags;
+
 				ERR_MSG("xfer tmo, check data timeout");
-			cancel_delayed_work_sync(&host->data_timeout_work);
-				host->data_timeout_ms = 0;
-				schedule_delayed_work(&host->data_timeout_work,
-						host->data_timeout_ms);
+
+				spin_lock_irqsave(&host->reg_lock, flags);
+				if (host->dma_active && host->data_timeout_ms) {
+					host->dma_deadline = jiffies;
+					mod_delayed_work(system_wq,
+							 &host->data_timeout_work, 0);
+				}
+				spin_unlock_irqrestore(&host->reg_lock, flags);
 				timeout = true;
 				/* wait 10 second for completion */
 				polling_tmo = jiffies + 10 * HZ;
@@ -4505,115 +4518,124 @@ static int msdc_card_busy(struct mmc_host *mmc)
 	return 0;
 }
 
-/* Add this function to check if no interrupt back after dma starts.
- * It may occur when write crc received, but busy over host->data_timeout_ms
+/* reg_lock also protects the IRQ status snapshot. A stale worker must
+ * never borrow the next transfer's request or complete an IRQ-owned one.
  */
-static void msdc_check_data_timeout(struct work_struct *work)
+static void msdc_expire_dma(struct msdc_host *host)
 {
-	struct msdc_host *host =
-		container_of(work, struct msdc_host, data_timeout_work.work);
-	void __iomem *base = host->base;
-	struct mmc_data  *data = host->data;
-	struct mmc_request *mrq = host->mrq;
+	struct mmc_data *data;
+	struct mmc_request *mrq;
 	struct mmc_host *mmc = host->mmc;
-	u32 status = 0;
-	u32 state = 0;
-	u32 err = 0;
-	unsigned long tmo;
-	u32 intsts;
-	u32 wints = MSDC_INT_XFER_COMPL | MSDC_INT_DATTMO
-		| MSDC_INT_DATCRCERR | MSDC_INT_GPDCSERR | MSDC_INT_BDCSERR;
+	void __iomem *base = host->base;
+	unsigned long flags, tmo;
+	u32 status = 0, state, err;
 
-	if (!data || !mrq || !mmc)
-		return;
-
-	pr_info("[%s]: XXX DMA Data Busy Timeout: %u ms, CMD<%d>",
-		__func__, host->data_timeout_ms, mrq->cmd->opcode);
-
-	intsts = MSDC_READ32(MSDC_INT);
-
-	msdc_dump_host_state(NULL, NULL, NULL, host);
-	msdc_dump_info(NULL, 0, NULL, host->id);
-
-	/* MSDC have received int, but delay by system. Just print warning */
-	if (intsts & wints) {
-		pr_info(
-		"[%s]: Warning msdc%d ints are delayed by system, ints: %x\n",
-			__func__, host->id, intsts);
+	spin_lock_irqsave(&host->reg_lock, flags);
+	if (!host->dma_active || !host->data_timeout_ms ||
+	    time_before(jiffies, host->dma_deadline)) {
+		spin_unlock_irqrestore(&host->reg_lock, flags);
 		return;
 	}
+	host->dma_active = false;
+	data = host->data;
+	mrq = host->mrq;
+	spin_unlock_irqrestore(&host->reg_lock, flags);
 
-	if (msdc_use_async_dma(data->host_cookie)) {
-		dbg_add_host_log(host->mmc, 3, 0, 0);
-		msdc_dma_stop(host);
-		msdc_dma_clear(host);
-		msdc_reset_hw(host->id);
-		if (host->id == 1) {
-			pr_info("msdc1 err, reset sdcard\n");
-			(void)sdcard_hw_reset(host->mmc);
-		}
-		tmo = jiffies + POLLING_BUSY;
+	/* Even an unserviced pending interrupt must reach a terminal state. */
+	dev_err_ratelimited(mmc_dev(mmc), "DMA timed out on CMD%u\n",
+			    mrq->cmd->opcode);
+	dbg_add_host_log(host->mmc, 3, 0, 0);
+	msdc_dma_stop(host);
+	msdc_dma_clear(host);
+	msdc_reset_hw(host->id);
+	if (host->id == 1) {
+		pr_info("msdc1 err, reset sdcard\n");
+		(void)sdcard_hw_reset(host->mmc);
+	}
+	tmo = jiffies + POLLING_BUSY;
 
-		/* check card state, try to bring back to trans state */
-		spin_lock(&host->lock);
-		do {
-			/* if anything wrong, let block driver do error
-			 * handling.
-			 */
-			err = msdc_get_card_status(mmc, host, &status);
-			if (err) {
-				ERR_MSG("CMD13 ERR<%d>", err);
-				break;
-			}
-
-			state = R1_CURRENT_STATE(status);
-			ERR_MSG("check card state<%d>", state);
-			if (state == R1_STATE_DATA || state == R1_STATE_RCV) {
-				ERR_MSG("state<%d> need cmd12 to stop", state);
-				msdc_send_stop(host);
-			} else if (state == R1_STATE_PRG) {
-				ERR_MSG("state<%d> card is busy", state);
-				spin_unlock(&host->lock);
-				msleep(100);
-				spin_lock(&host->lock);
-			}
-
-			if (time_after(jiffies, tmo)
-				&& (state != R1_STATE_TRAN)) {
-				ERR_MSG("card stuck in %d state", state);
-				spin_unlock(&host->lock);
-				if (host->hw->host_function == MSDC_SD) {
-					ERR_MSG("remove such bad card!");
-					msdc_set_bad_card_and_remove(host);
-				}
-				spin_lock(&host->lock);
-				break;
-			}
-		} while (state != R1_STATE_TRAN);
-		spin_unlock(&host->lock);
-
-		data->error = (unsigned int)-ETIMEDOUT;
-		host->sw_timeout++;
-
-		if (mrq->done)
-			mrq->done(mrq);
-
-#ifdef CONFIG_MTK_EMMC_CQ_SUPPORT
-		/* clear flag here */
-		atomic_set(&host->mmc->is_data_dma, 0);
-#endif
-		host->error |= REQ_DAT_ERR;
-	} else {
-		pr_info("[%s]: Warn! should not go here %d\n",
-			__func__, __LINE__);
-		/* do nothing, since legacy mode or async tuning
-		 * have it own timeout.
+	/* check card state, try to bring back to trans state */
+	spin_lock(&host->lock);
+	do {
+		/* if anything wrong, let block driver do error
+		 * handling.
 		 */
-		/* complete(&host->xfer_done); */
-	}
+		err = msdc_get_card_status(mmc, host, &status);
+		if (err) {
+			ERR_MSG("CMD13 ERR<%d>", err);
+			break;
+		}
+
+		state = R1_CURRENT_STATE(status);
+		ERR_MSG("check card state<%d>", state);
+		if (state == R1_STATE_DATA || state == R1_STATE_RCV) {
+			ERR_MSG("state<%d> need cmd12 to stop", state);
+			msdc_send_stop(host);
+		} else if (state == R1_STATE_PRG) {
+			ERR_MSG("state<%d> card is busy", state);
+			spin_unlock(&host->lock);
+			msleep(100);
+			spin_lock(&host->lock);
+		}
+
+		if (time_after(jiffies, tmo)
+			&& (state != R1_STATE_TRAN)) {
+			ERR_MSG("card stuck in %d state", state);
+			spin_unlock(&host->lock);
+			if (host->hw->host_function == MSDC_SD) {
+				ERR_MSG("remove such bad card!");
+				msdc_set_bad_card_and_remove(host);
+			}
+			spin_lock(&host->lock);
+			break;
+		}
+	} while (state != R1_STATE_TRAN);
+	spin_unlock(&host->lock);
+
+	data->bytes_xfered = 0;
+	data->error = -ETIMEDOUT;
+	host->sw_timeout++;
+	host->error |= REQ_DAT_ERR;
+#ifdef CONFIG_MTK_EMMC_CQ_SUPPORT
+	atomic_set(&mmc->is_data_dma, 0);
+#endif
+	if (mrq->done)
+		mrq->done(mrq);
 }
 
+static void msdc_check_data_timeout(struct work_struct *work)
+{
+	msdc_expire_dma(container_of(work, struct msdc_host,
+				     data_timeout_work.work));
+}
+
+#ifdef CONFIG_MTK_EMMC_CQ_SUPPORT
+static void msdc_swcq_timeout(struct mmc_host *mmc, struct mmc_request *mrq)
+{
+	struct msdc_host *host = mmc_priv(mmc);
+
+	/* SWCQ serializes data submissions. Drain both completion sources
+	 * before repairing a lost notification, never while DMA is live.
+	 */
+	if (time_before(jiffies, READ_ONCE(host->dma_deadline)))
+		return;
+	cancel_delayed_work_sync(&host->data_timeout_work);
+	msdc_expire_dma(host);
+	synchronize_irq(host->irq);
+	/* Pair with mmc_wait_cmdq_done() before touching request status. */
+	if (!smp_load_acquire(&mmc->done_mrq) &&
+	    !atomic_read(&mmc->is_data_dma)) {
+		mrq->data->bytes_xfered = 0;
+		mrq->data->error = -ETIMEDOUT;
+		mrq->done(mrq);
+	}
+}
+#endif
+
 static struct mmc_host_ops mt_msdc_ops = {
+#ifdef CONFIG_MTK_EMMC_CQ_SUPPORT
+	.swcq_timeout                  = msdc_swcq_timeout,
+#endif
 	.post_req                      = msdc_post_req,
 	.pre_req                       = msdc_pre_req,
 	.request                       = msdc_ops_request,
@@ -4722,7 +4744,7 @@ skip:
 static irqreturn_t msdc_irq(int irq, void *dev_id)
 {
 	struct msdc_host *host = (struct msdc_host *)dev_id;
-	struct mmc_data *data = host->data;
+	struct mmc_data *data;
 	struct mmc_command *cmd = host->cmd;
 	struct mmc_command *stop = NULL;
 	void __iomem *base = host->base;
@@ -4737,6 +4759,7 @@ static irqreturn_t msdc_irq(int irq, void *dev_id)
 	if (host->hw->flags & MSDC_SDIO_IRQ)
 		spin_lock(&host->sdio_irq_lock);
 
+	spin_lock(&host->reg_lock);
 	intsts = MSDC_READ32(MSDC_INT);
 	host->intsts = intsts; /* save int raw status */
 
@@ -4755,6 +4778,22 @@ static irqreturn_t msdc_irq(int irq, void *dev_id)
 		intsts &= ~cmdsts;
 
 	MSDC_WRITE32(MSDC_INT, intsts); /* clear interrupts */
+	data = host->data;
+	if (host->dma_xfer) {
+		u32 terminal = datsts | gpdsts | MSDC_INT_XFER_COMPL;
+
+		if (host->dma_active && data && data->stop &&
+		    (host->autocmd & MSDC_AUTOCMD12)) {
+			terminal |= MSDC_INT_ACMDCRCERR | MSDC_INT_ACMDTMO;
+			if (intsts & MSDC_INT_ACMDRDY)
+				data->stop->resp[0] = MSDC_READ32(SDC_ACMD_RESP);
+		}
+		if (host->dma_active && (intsts & terminal))
+			host->dma_active = false;
+		else
+			data = NULL;
+	}
+	spin_unlock(&host->reg_lock);
 
 	/* sdio interrupt */
 	if (host->hw->flags & MSDC_SDIO_IRQ) {
@@ -4764,26 +4803,10 @@ static irqreturn_t msdc_irq(int irq, void *dev_id)
 			mmc_signal_sdio_irq(host->mmc);
 	}
 
-	if (intsts & gpdsts) {
-		/* GPD or BD checksum verification error occurs.
-		 * There shall be HW issue, so BUG_ON here
-		 */
-		msdc_dump_gpd_bd(host->id);
-		msdc_dump_dbg_register(NULL, 0, NULL, host);
-		if (host->hw->host_function == MSDC_SD) {
-#ifdef CONFIG_GPIOLIB
-			if (host->hw->cd_level == __gpio_get_value(cd_gpio))
-				WARN_ON(1);
-#endif
-		} else {
-			WARN_ON(1);
-		}
-	}
-
 	if (intsts & cmdsts) {
 		msdc_irq_cmd_complete(host);
 		/* return if no other intr event */
-		if (!(inten & intsts & ~cmdsts))
+		if (!data && !(inten & intsts & ~cmdsts))
 			goto out;
 	}
 
@@ -4796,15 +4819,9 @@ static irqreturn_t msdc_irq(int irq, void *dev_id)
 
 	stop = data->stop;
 
-	if (intsts & MSDC_INT_XFER_COMPL) {
-		/* Finished data transfer */
-		host->data_timeout_cont = 0;
-		data->bytes_xfered = host->dma.xfersz;
-		msdc_irq_data_complete(host, data, 0);
-		goto out;
-	}
-
-	if (intsts & datsts) {
+	/* Error status takes precedence even when XFER_COMPL is set. */
+	if (intsts & (datsts | gpdsts)) {
+		data->bytes_xfered = 0;
 		if (intsts & MSDC_INT_DATTMO) {
 			data->error = (unsigned int)-ETIMEDOUT;
 			host->data_timeout_cont++;
@@ -4819,6 +4836,11 @@ static irqreturn_t msdc_irq(int irq, void *dev_id)
 	"XXX CMD<%d> Arg<0x%.8x> MSDC_INT_DATCRCERR, SDC_DCRC_STS<0x%x>",
 				host->mrq->cmd->opcode, host->mrq->cmd->arg,
 				MSDC_READ32(SDC_DCRC_STS));
+		} else {
+			data->error = -EIO;
+			dev_err_ratelimited(mmc_dev(host->mmc),
+					    "DMA descriptor checksum error (0x%x)\n",
+					    intsts);
 		}
 
 		/* do basic reset, or stop command will sdc_busy */
@@ -4832,19 +4854,14 @@ static irqreturn_t msdc_irq(int irq, void *dev_id)
 			msdc_reset_hw(host->id);
 
 		atomic_set(&host->abort, 1);    /* For PIO mode exit */
-
 		goto tune;
-
 	}
 
 	if ((stop != NULL) &&
 	    (host->autocmd & MSDC_AUTOCMD12) &&
-	    (intsts & acmdsts)) {
-		if (intsts & MSDC_INT_ACMDRDY) {
-			u32 *arsp = &stop->resp[0];
-			*arsp = MSDC_READ32(SDC_ACMD_RESP);
-			goto skip_data_interrupts;
-		} else if (intsts & MSDC_INT_ACMDCRCERR) {
+	    (intsts & (MSDC_INT_ACMDCRCERR | MSDC_INT_ACMDTMO))) {
+		data->bytes_xfered = 0;
+		if (intsts & MSDC_INT_ACMDCRCERR) {
 			stop->error = (unsigned int)-EILSEQ;
 			host->error |= REQ_STOP_EIO;
 			ERR_MSG("XXX CMD<%d> Arg<0x%.8x> MSDC_INT_ACMDCRCERR",
@@ -4863,6 +4880,13 @@ static irqreturn_t msdc_irq(int irq, void *dev_id)
 		goto tune;
 	}
 
+	if (intsts & MSDC_INT_XFER_COMPL) {
+		host->data_timeout_cont = 0;
+		data->bytes_xfered = host->dma.xfersz;
+		msdc_irq_data_complete(host, data, 0);
+		goto out;
+	}
+
 skip_data_interrupts:
 	/* command interrupts */
 	if ((cmd == NULL) || !(intsts & acmdsts))
@@ -4873,7 +4897,7 @@ skip_data_interrupts:
 #endif
 
 skip_cmd_interrupts:
-	if (host->dma_xfer)
+	if (data && host->dma_xfer)
 		msdc_irq_data_complete(host, data, 1);
 
 	/*latest_int_status[host->id] = 0;*/
@@ -4958,27 +4982,62 @@ static void msdc_deinit_hw(struct msdc_host *host)
 	msdc_set_power_mode(host, MMC_POWER_OFF);
 }
 
-static void msdc_remove_host(struct msdc_host *host)
+static void msdc_free_buffers(struct msdc_host *host)
 {
-	if (host->irq >= 0)
-		free_irq(host->irq, host);
-	dev_set_drvdata(&host->pdev->dev, NULL);
-	msdc_deinit_hw(host);
+	struct device *dev = mmc_dev(host->mmc);
+
+	kfree(host->pio_kaddr);
+	if (host->dma.bd)
+		dma_free_coherent(dev, MAX_BD_NUM * sizeof(struct bd_t),
+				  host->dma.bd, host->dma.bd_addr);
+	if (host->dma.gpd)
+		dma_free_coherent(dev, MAX_GPD_NUM * sizeof(struct gpd_t),
+				  host->dma.gpd, host->dma.gpd_addr);
+	host->pio_kaddr = NULL;
+	host->dma.bd = NULL;
+	host->dma.gpd = NULL;
+}
+
+static void msdc_free_host(struct msdc_host *host)
+{
+	struct device *dev = mmc_dev(host->mmc);
+
+	dev_set_drvdata(dev, NULL);
+	dev->dma_mask = host->saved_dma_mask;
+	if (host->base_top)
+		iounmap(host->base_top);
+	iounmap(host->base);
 	kfree(host->hw);
 	mmc_free_host(host->mmc);
 }
 
+static void msdc_disable_clocks(struct msdc_host *host)
+{
+#ifndef FPGA_PLATFORM
+	clk_disable_unprepare(host->hclk_ctl);
+	clk_disable_unprepare(host->aes_clk_ctl);
+	clk_disable_unprepare(host->clk_ctl);
+#endif
+}
+
 static void msdc_add_host(struct work_struct *work)
 {
-	int ret;
-	struct msdc_host *host = NULL;
+	struct msdc_host *host = container_of(work, struct msdc_host,
+					      work_init.work);
+	int ret = mmc_add_host(host->mmc);
 
-	host = container_of(work, struct msdc_host, work_init.work);
-	if (host && host->mmc) {
-		ret = mmc_add_host(host->mmc);
-		if (ret)
-			msdc_remove_host(host);
+	if (ret) {
+		/* The platform device still owns drvdata and PM callbacks.
+		 * Only remove may free the host, after joining this work.
+		 */
+		dev_err(mmc_dev(host->mmc), "MMC registration failed (%d)\n", ret);
+		free_irq(host->irq, host);
+		host->irq = -1;
+		WRITE_ONCE(mtk_msdc_host[host->id], NULL);
+		msdc_free_buffers(host);
+		return;
 	}
+	host->host_added = true;
 }
 
 /* FIX ME */
@@ -5012,6 +5071,7 @@ static int msdc_drv_probe(struct platform_device *pdev)
 	}
 
 	host = mmc_priv(mmc);
+	host->pdev = pdev;
 	base = host->base;
 	hw = host->hw;
 
@@ -5063,17 +5123,14 @@ static int msdc_drv_probe(struct platform_device *pdev)
 	host->power_control     = NULL;
 	host->power_switch      = NULL;
 
+	host->saved_dma_mask = mmc_dev(mmc)->dma_mask;
 	host->dma_mask          = DMA_BIT_MASK(36);
 	mmc_dev(mmc)->dma_mask  = &host->dma_mask;
 
 #ifndef FPGA_PLATFORM
-	/* FIX ME, consider to move it into msdc_io.c */
-	if (msdc_get_ccf_clk_pointer(pdev, host))
-#ifndef CONFIG_MTK_MSDC_BRING_UP_BYPASS
-		return 1;
-#else
-		pr_notice("[MSDC]msdc_get_ccf_clk_pointer fail.\n");
-#endif
+	ret = msdc_get_ccf_clk_pointer(pdev, host);
+	if (ret)
+		goto free_host;
 #endif
 
 	msdc_set_host_power_control(host);
@@ -5099,25 +5156,25 @@ static int msdc_drv_probe(struct platform_device *pdev)
 
 	host->mrq = NULL;
 
+	ret = -ENOMEM;
 	/* using dma_alloc_coherent */
 	host->dma.gpd = dma_alloc_coherent(&pdev->dev,
 			MAX_GPD_NUM * sizeof(struct gpd_t),
 			&host->dma.gpd_addr, GFP_KERNEL);
 	if (!host->dma.gpd)
-		return -ENOMEM;
+		goto free_buffers;
 	host->dma.bd = dma_alloc_coherent(&pdev->dev,
 			MAX_BD_NUM * sizeof(struct bd_t),
 			&host->dma.bd_addr, GFP_KERNEL);
 	if (!host->dma.bd)
-		return -ENOMEM;
+		goto free_buffers;
 	host->pio_kaddr = kmalloc_array(DIV_ROUND_UP(MAX_SGMT_SZ, PAGE_SIZE),
 		sizeof(ulong), GFP_KERNEL);
 	if (!host->pio_kaddr) {
 		pr_notice("[MSDC%d]alloc memory fail!\n", host->id);
-		return -ENOMEM;
+		goto free_buffers;
 	}
 	msdc_init_gpd_bd(host, &host->dma);
-	mtk_msdc_host[host->id] = host;
 
 	/* for re-autok */
 	host->tuning_in_progress = false;
@@ -5130,7 +5187,7 @@ static int msdc_drv_probe(struct platform_device *pdev)
 		host->trans_lock = wakeup_source_register(NULL, "MSDC Transfer Lock");
 		if (!host->trans_lock) {
 			pr_info("MSDC_SDIO register wakeup_source fail!");
-			return -1;
+			goto free_buffers;
 		}
 	}
 	INIT_DELAYED_WORK(&host->data_timeout_work, msdc_check_data_timeout);
@@ -5148,11 +5205,12 @@ static int msdc_drv_probe(struct platform_device *pdev)
 
 	msdc_dvfs_reg_backup_init(host);
 
+	WRITE_ONCE(mtk_msdc_host[host->id], host);
 	ret = request_irq((unsigned int)host->irq, msdc_irq, IRQF_TRIGGER_NONE,
 		DRV_NAME, host);
 	if (ret) {
-		host->irq = -1;
-		goto release;
+		WRITE_ONCE(mtk_msdc_host[host->id], NULL);
+		goto free_buffers;
 	}
 
 	MVG_EMMC_SETUP(host);
@@ -5172,15 +5230,6 @@ static int msdc_drv_probe(struct platform_device *pdev)
 		register_swsusp_restore_noirq_func(ID_M_MSDC,
 			msdc_drv_pm_restore_noirq, &(pdev->dev));
 #endif
-
-	/* Use ordered workqueue to reduce msdc moudle init time, and we should
-	 * run sd init in a delay time(we use 5s) to ensure assign mmcblk1 to sd
-	 */
-	if (!queue_delayed_work(wq_init, &host->work_init,
-		(host->hw->host_function == MSDC_SD ? HZ * 5 : 0))) {
-		pr_notice("msdc%d init work queuing failed\n", host->id);
-		WARN_ON(1);
-	}
 
 	if (host->hw->host_function == MSDC_SDIO) {
 		INIT_DELAYED_WORK(&host->work_sdio, msdc_dvfs_kickoff);
@@ -5210,52 +5259,63 @@ static int msdc_drv_probe(struct platform_device *pdev)
 	if (host->hw->host_function == MSDC_EMMC)
 		msdc_debug_proc_init_bootdevice();
 
+	/* Publish only after PM setup. Preserve the SD delay for mmcblk1. */
+	if (!queue_delayed_work(wq_init, &host->work_init,
+		(host->hw->host_function == MSDC_SD ? HZ * 5 : 0))) {
+		pr_notice("msdc%d init work queuing failed\n", host->id);
+		WARN_ON(1);
+	}
+
 	return 0;
 
-release:
-	msdc_remove_host(host);
-
+free_buffers:
+	if (host->trans_lock)
+		wakeup_source_unregister(host->trans_lock);
+	msdc_free_buffers(host);
+	msdc_disable_clocks(host);
+#ifndef FPGA_PLATFORM
+free_host:
+#endif
+	msdc_free_host(host);
 	return ret;
 }
 
-/* 4 device share one driver, using "drvdata" to show difference */
 static int msdc_drv_remove(struct platform_device *pdev)
 {
-	struct msdc_host *host;
-	struct resource *mem;
+	struct device *dev = &pdev->dev;
+	struct msdc_host *host = dev_get_drvdata(dev);
+	int ret;
 
-	host = dev_get_drvdata(&pdev->dev);
-
-	ERR_MSG("msdc_drv_remove");
-
-#ifndef FPGA_PLATFORM
-	/* clock unprepare */
-	if (host->clk_ctl)
-		clk_disable_unprepare(host->clk_ctl);
-	if (host->hclk_ctl)
-		clk_disable_unprepare(host->hclk_ctl);
-#if defined(CONFIG_MTK_HW_FDE) || defined(CONFIG_MMC_CRYPTO)
-	if (host->aes_clk_ctl)
-		clk_disable_unprepare(host->aes_clk_ctl);
-#endif
-#endif
+	cancel_delayed_work_sync(&host->work_init);
+	if (host->hw->host_function == MSDC_SDIO) {
+		cancel_delayed_work_sync(&host->work_sdio);
+		if (host->hw->disable_sdio_eirq)
+			host->hw->disable_sdio_eirq();
+	}
+	ret = pm_runtime_get_sync(dev);
+	spin_lock_irq(&host->remove_bad_card);
+	host->removing = true;
+	spin_unlock_irq(&host->remove_bad_card);
+	cancel_delayed_work_sync(&host->remove_card);
+	if (host->host_added)
+		mmc_remove_host(host->mmc);
+	if (host->irq >= 0)
+		free_irq(host->irq, host);
+	cancel_delayed_work_sync(&host->data_timeout_work);
+	if (ret >= 0 && host->host_added)
+		msdc_deinit_hw(host);
+	WRITE_ONCE(mtk_msdc_host[host->id], NULL);
+	msdc_cancel_oc_work(host);
+	cancel_delayed_work_sync(&host->set_vcore_workq);
+	pm_runtime_disable(dev);
+	pm_runtime_put_noidle(dev);
 	pm_qos_remove_request(&host->msdc_pm_qos_req);
-	pm_runtime_disable(&pdev->dev);
-	mmc_remove_host(host->mmc);
-
-	dma_free_coherent(NULL, MAX_GPD_NUM * sizeof(struct gpd_t),
-		host->dma.gpd, host->dma.gpd_addr);
-	dma_free_coherent(NULL, MAX_BD_NUM * sizeof(struct bd_t),
-		host->dma.bd, host->dma.bd_addr);
-	kfree(host->pio_kaddr);
-
-	mem = platform_get_resource(pdev, IORESOURCE_MEM, 0);
-
-	if (mem)
-		release_mem_region(mem->start, mem->end - mem->start + 1);
-
-	msdc_remove_host(host);
-
+	if (host->trans_lock)
+		wakeup_source_unregister(host->trans_lock);
+	msdc_free_buffers(host);
+	if (ret >= 0)
+		msdc_disable_clocks(host);
+	msdc_free_host(host);
 	return 0;
 }
 
@@ -5284,18 +5344,28 @@ static int msdc_runtime_resume(struct device *dev)
 {
 	struct msdc_host *host = dev_get_drvdata(dev);
 	struct arm_smccc_res res;
+	int ret;
 
 	pm_qos_update_request(&host->msdc_pm_qos_req, 0);
 
-	(void)clk_prepare_enable(host->clk_ctl);
-	if (host->aes_clk_ctl)
-		(void)clk_prepare_enable(host->aes_clk_ctl);
-	if (host->hclk_ctl)
-		(void)clk_prepare_enable(host->hclk_ctl);
+	ret = clk_prepare_enable(host->clk_ctl);
+	if (ret)
+		goto restore_qos;
+	ret = clk_prepare_enable(host->aes_clk_ctl);
+	if (ret)
+		goto disable_core;
+	ret = clk_prepare_enable(host->hclk_ctl);
+	if (ret)
+		goto disable_aes;
 
 	/* mclk = 0 means core layer resume will enable clk later. */
-	if (host->mclk)
-		msdc_clk_enable_and_stable(host);
+	if (host->mclk) {
+		ret = msdc_resume_clock(host);
+		if (ret) {
+			clk_disable_unprepare(host->hclk_ctl);
+			goto disable_aes;
+		}
+	}
 
 	/*
 	 * 1: MSDC_AES_CTL_INIT
@@ -5307,6 +5377,14 @@ static int msdc_runtime_resume(struct device *dev)
 			1, 4, 1, 0, 0, 0, 0, &res);
 
 	return 0;
+
+disable_aes:
+	clk_disable_unprepare(host->aes_clk_ctl);
+disable_core:
+	clk_disable_unprepare(host->clk_ctl);
+restore_qos:
+	pm_qos_update_request(&host->msdc_pm_qos_req, PM_QOS_DEFAULT_VALUE);
+	return ret;
 }
 
 static int msdc_suspend(struct device *dev)
@@ -5383,6 +5461,8 @@ static int __init mt_msdc_init(void)
 
 	ret = platform_driver_register(&mt_msdc_driver);
 	if (ret) {
+		destroy_workqueue(wq_init);
+		wq_init = NULL;
 		pr_notice(DRV_NAME ": Can't register driver");
 		return ret;
 	}

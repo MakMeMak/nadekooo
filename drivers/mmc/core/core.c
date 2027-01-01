@@ -944,6 +944,7 @@ int mmc_run_queue_thread(void *data)
 	struct mmc_request *cmd_mrq = NULL;
 	struct mmc_request *dat_mrq = NULL;
 	struct mmc_request *done_mrq = NULL;
+	struct mmc_request *active = NULL;
 	unsigned int task_id, areq_cnt_chk, tmo;
 	bool is_done = false, recover = false;
 	unsigned int recoveries = 0;
@@ -960,6 +961,7 @@ int mmc_run_queue_thread(void *data)
 			struct mmc_data *data = done_mrq->data;
 
 			WRITE_ONCE(host->done_mrq, NULL);
+			active = NULL;
 			task_id = (done_mrq->cmd->arg >> 16) & 0x1f;
 			atomic_set(&host->cq_rw, false);
 			host->cur_rw_task = CQ_TASK_IDLE;
@@ -1024,6 +1026,7 @@ int mmc_run_queue_thread(void *data)
 					mmc_swcq_crypto_error(host, dat_mrq,
 							      task_id, err);
 				} else {
+					active = dat_mrq;
 					host->ops->request(host, dat_mrq);
 					atomic_dec(&host->cq_rdy_cnt);
 				}
@@ -1097,6 +1100,12 @@ next_cmd:
 					atomic_read(&host->cq_wait_rdy),
 					atomic_read(&host->cq_rdy_cnt));
 			}
+			/* The controller owns DMA until it has stopped the engine.
+			 * Never unmap or replay a request on a wait timeout alone.
+			 */
+			if (!tmo && active && host->ops->swcq_timeout &&
+			    !READ_ONCE(host->done_mrq))
+				host->ops->swcq_timeout(host, active);
 			/* DMA time should not count in polling time */
 			chk_time = 0;
 		}
